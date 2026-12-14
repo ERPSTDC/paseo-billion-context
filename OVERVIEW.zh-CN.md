@@ -1,5 +1,7 @@
 Billion Context 通过本地 `bili` 代理压缩 Paseo 交互式会话的上下文。输入 `/bili` 可查看上下文用量、压缩块和缓存命中率。历史回放会跳过代理接入。
 
+聊天中的独立压缩通知和 `acp_status` 消息列表会折叠为一行摘要，支持简体中文和英文。展开可查看明细和原文。
+
 插件默认在 daemon 主机上启动一个共享进程，也可连接该主机回环地址上已有的可信 `bili` HTTP 代理。
 
 需要 Paseo 0.21.2 或更高版本，daemon 主机上需另备 [billion-context](https://github.com/ranxianglei/billion-context)，并登录所用 CLI。macOS 验证环境使用 `bili` 0.1.219 和 `agy` 1.5.30。Codex 和 Claude Code 接入要求 macOS 或 Linux，且 Node.js 版本至少为 22.18。

@@ -1,5 +1,7 @@
 Billion Context routes interactive Paseo sessions through a local `bili` proxy for context compression. Type `/bili` to see context usage, compressed blocks and cache hits. History playback skips the proxy.
 
+In chat, standalone compression notices and `acp_status` message lists collapse into a single line in English or Simplified Chinese. Expand a summary to see the details or view the original text.
+
 The plugin starts one shared process on the daemon host by default. You can point it to an existing trusted HTTP proxy running `bili` on loopback instead.
 
 You need Paseo 0.21.2 or later, a separate copy of [billion-context](https://github.com/ranxianglei/billion-context) on the daemon host and a signed-in CLI. The tested macOS setup used `bili` 0.1.219 and `agy` 1.5.30. Codex and Claude Code routing requires macOS or Linux with Node.js 22.18 or later.
