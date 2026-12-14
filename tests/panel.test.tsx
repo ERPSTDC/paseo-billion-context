@@ -164,3 +164,15 @@ test("switching to an external proxy discards incomplete hidden managed edits", 
     ...DEFAULT_SETTINGS, mode: "external", externalUrl: "http://localhost:8787",
   }, "v1"]]);
 });
+
+test("provider controls opt in independently and save the native Codex route", async (t) => {
+  const { field, actions } = await render(t, "proxy", "zh-CN");
+  assert.equal(field("Antigravity").value, true);
+  assert.equal(field("Codex").value, false);
+  assert.equal(field("Claude Code").value, false);
+  await act(() => field("Codex").onValueChange(true));
+  await act(() => field("Claude Code").onValueChange(true));
+  await act(() => field("Codex 上游").onValueChange("chatgpt"));
+  await act(async () => field("应用更改").onPress());
+  assert.deepEqual(actions[0], [{ ...DEFAULT_SETTINGS, codex: true, claude: true, codexUpstream: "chatgpt" }, "v1"]);
+});

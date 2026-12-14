@@ -3,6 +3,7 @@ import { controlRpc, sessionRpc, statusRpc, type Status } from "./shared/contrac
 import { DEFAULT_SETTINGS, settingsDefinition } from "./shared/settings.ts";
 import { ProxyManager } from "./server/proxy.ts";
 import { enabledFor, inject, overrideField, providers, sessionOverride } from "./server/providers.ts";
+import { cliLaunch, directCodex } from "./server/launch.ts";
 import { readMetrics } from "./server/metrics.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -51,17 +52,29 @@ export default function contribute(server: PluginServerContext) {
         manager.ensure(),
         paseo.config.get().then(({ config }) => config.providers[request.provider]?.env),
       ]), deadline]);
+      const result = inject(request, adapter, baseUrl, selected, providerEnv);
+      if (adapter.cli) {
+        if (request.wrap) throw new Error("Another plugin already wraps this launcher");
+        const env = { ...process.env, ...(providerEnv as NodeJS.ProcessEnv), ...request.env };
+        result.wrap = await Promise.race([cliLaunch(request.provider, baseUrl, env, selected.codexUpstream), deadline]);
+      }
       const proxy = manager.snapshot();
       if (closed || selected !== settings || !proxy.running || proxy.baseUrl !== baseUrl) {
         throw new Error("Proxy configuration changed");
       }
-      const result = inject(request, adapter, baseUrl, selected, providerEnv);
       routes.set(request.agentId, "injected");
       return result;
     } catch {
       routes.set(request.agentId, "failed");
       if (!settings.failOpen) throw new Error("Billion Context is unavailable. Check the proxy settings.");
-      console.warn("Billion Context unavailable. Opening Antigravity with its original environment.");
+      if (request.provider === "codex" && settings.codexUpstream !== "configured"
+          && !request.wrap && enabledFor(request, settings) && process.platform !== "win32") {
+        // Explicit native routing must not silently fall back to a configured
+        // gateway when the local proxy is stopped.
+        console.warn("Billion Context unavailable. Opening Codex directly on the selected upstream.");
+        return { ...request, wrap: directCodex(settings.codexUpstream) };
+      }
+      console.warn("Billion Context unavailable. Opening the session with its original configuration.");
     } finally {
       clearTimeout(timer!);
     }
@@ -105,6 +118,7 @@ export default function contribute(server: PluginServerContext) {
       mode: settings.mode,
       error: settingsError ?? proxy.error ?? metrics.error,
       sessionEnabled: sessionOverride(agent?.metadata),
+      providerEnabled: agent ? providers.get(agent.provider)?.enabled(settings) ?? false : undefined,
       route: (agentId && routes.get(agentId)) || "unknown",
       failOpen: settings.failOpen,
     };

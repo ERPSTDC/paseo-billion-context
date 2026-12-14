@@ -42,6 +42,7 @@ function Form({ state }: { state: Ready }) {
   const parsed = settingsSchema.safeParse({
     ...draft,
     port: managed ? (/^\d+$/.test(draft.port) ? Number(draft.port) : NaN) : state.values.port,
+    target: draft.antigravity ? draft.target : state.values.target,
     binary: managed ? draft.binary : state.values.binary,
     externalUrl: managed ? state.values.externalUrl : draft.externalUrl,
     upstreamMode: managed ? draft.upstreamMode : state.values.upstreamMode,
@@ -71,7 +72,23 @@ function Form({ state }: { state: Ready }) {
           <SettingsSwitch label={t("failOpen")} hint={t("failOpenHint")} value={draft.failOpen}
             onValueChange={change("failOpen")} disabled={state.saving} />
           {input("workspaces", t("workspacesHint"))}
-          {input("target", t("targetHint"))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("providers")}>
+        <SettingsCard>
+          <SettingsSwitch label="Antigravity" value={draft.antigravity}
+            onValueChange={change("antigravity")} disabled={state.saving} />
+          {draft.antigravity && input("target", t("targetHint"))}
+          <SettingsSwitch label="Codex" hint={t("codexHint")} value={draft.codex}
+            onValueChange={change("codex")} disabled={state.saving} />
+          {draft.codex && (
+            <SettingsSelect label={t("codexUpstream")} value={draft.codexUpstream} disabled={state.saving}
+              options={[{ value: "configured", label: t("configured") }, { value: "chatgpt", label: "ChatGPT" },
+                { value: "api", label: "OpenAI API" }]} onValueChange={change("codexUpstream")} />
+          )}
+          <SettingsSwitch label="Claude Code" hint={t("claudeHint")} value={draft.claude}
+            onValueChange={change("claude")} disabled={state.saving} />
         </SettingsCard>
       </SettingsSection>
 

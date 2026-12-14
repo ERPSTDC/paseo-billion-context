@@ -102,6 +102,7 @@ function Dashboard({ colors, agentId, provider, openSettings }: {
   if (!status) return <Loading />;
 
   const { enabled, paused, running, baseUrl, mode, current, sessionEnabled } = status;
+  const supported = provider === "antigravity" || provider === "codex" || provider === "claude";
   const state = !enabled ? "disabled" : paused ? "paused" : running ? "online" : "offline";
   const color = state === "online" ? colors.statusSuccess
     : state === "offline" ? colors.statusDanger : colors.foregroundMuted;
@@ -167,13 +168,14 @@ function Dashboard({ colors, agentId, provider, openSettings }: {
               <Text style={heading}>{t("current")}</Text>
               <Text style={muted}>{t(status.route)}</Text>
             </View>
-            {provider && provider !== "antigravity" ? <Text style={muted}>{t("unsupported")}</Text>
+            {provider && !supported ? <Text style={muted}>{t("unsupported")}</Text>
               : current ? <SessionUsage session={current} colors={colors} />
               : <Text style={muted}>{t("noMatch")}</Text>}
           </View>
-          {provider === "antigravity" && (
+          {supported && (
             <SettingsCard>
-              <SettingsSelect label={t("sessionMode")} hint={t("nextOpen")} disabled={busy || !enabled}
+              <SettingsSelect label={t("sessionMode")} hint={t(status.providerEnabled === false ? "providerOff" : "nextOpen")}
+                disabled={busy || !enabled || status.providerEnabled === false}
                 value={sessionEnabled === null ? "inherit" : sessionEnabled ? "on" : "off"}
                 options={([ "inherit", "on", "off" ] as const).map((value) => ({ value, label: t(value) }))}
                 onValueChange={(value) => void act(() => override({

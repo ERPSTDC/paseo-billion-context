@@ -11,7 +11,7 @@ const openPanel = ({ workspaceLayout, agent }: PluginAgentCommandContext) => {
 export default function contribute(client: PluginClientContext) {
   const icon = "Layers";
   const title = messages.message("panel");
-  const keywords = ["bili", "antigravity", "compression", "压缩"];
+  const keywords = ["bili", "antigravity", "codex", "claude", "compression", "压缩"];
   const openSettings = () => client.openSettings(settingsDefinition.id);
   const registrations = [
     client.addSettingsScreen({

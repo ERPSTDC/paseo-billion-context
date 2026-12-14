@@ -26,6 +26,7 @@ const status = z.object({
   error: z.string().nullable(),
   version: z.string().nullable(),
   sessionEnabled: z.boolean().nullable(),
+  providerEnabled: z.boolean().optional(),
   route: z.enum(["injected", "skipped", "failed", "unknown"]),
   current: session.nullable(),
   sessions: z.array(session),

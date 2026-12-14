@@ -214,3 +214,15 @@ test("a delayed config response cannot inject an address disabled during startup
   assert.equal(await result, undefined);
   assert.equal((await app.status()).running, false);
 });
+
+test("Codex retains explicit upstream on fail-open without replacing a pre-existing launcher", async (t) => {
+  const app = register(t, {
+    ...DEFAULT_SETTINGS, codex: true, codexUpstream: "chatgpt",
+    mode: "external", externalUrl: "http://127.0.0.1:1",
+  });
+  const result = await app.open(request({ provider: "codex" }));
+  assert.equal(result?.wrap?.at(-1), 'openai_base_url="https://chatgpt.com/backend-api/codex"');
+  const wrapped = request({ provider: "codex", wrap: ["/original"] });
+  assert.equal(await app.open(wrapped), undefined);
+  assert.deepEqual(wrapped.wrap, ["/original"]);
+});

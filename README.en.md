@@ -2,22 +2,32 @@
 
 [简体中文](README.md) · [Paseo](https://paseo.sh) · [billion-context](https://github.com/ranxianglei/billion-context)
 
-Use `bili` context compression in Paseo's interactive Antigravity CLI sessions. Each host runs one managed proxy or connects to an existing local instance. Type `/bili` for the current conversation's context usage, compression blocks and cache hits. History playback, Codex and Claude Code keep their existing launch behavior.
+Use `bili` context compression in interactive Antigravity CLI, Codex and Claude Code sessions in Paseo. Each host runs one managed proxy or connects to an existing local instance. Type `/bili` for the current conversation's context usage, compression blocks and cache hits. Antigravity is on by default. Enable Codex and Claude Code individually under **Providers**. History playback is skipped.
 
 ## Install
 
-Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to Antigravity CLI first and verify it works in Paseo. Run the following on the **daemon host**. Skip the first line if bili is already installed.
+Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires macOS or Linux and Node.js 22.18 or later. Run the following on the **daemon host**. Skip the first line if bili is already installed.
 
 ```sh
 npm install -g billion-context@0.1.219
 bili --version
-agy --version
+agy --version  # or codex --version, claude --version
 paseo plugin install git:kogekiplay/paseo-billion-context
 ```
 
 Allow **Billion Context** in your Paseo client. Only install trusted plugins as their code runs on the host and client. In **Settings → Plugins → Billion Context → Overview**, verify that the proxy is online and check the upstream source. If the program cannot be found, set the executable to the absolute path printed by `command -v bili`.
 
-Open a new Antigravity session. Ask the model to call `acp_status` and report the window and compressed block count. Type `/bili` or choose **Context compression** in the command center. Zero blocks are normal in a short conversation. A status query inspects the session. Compression follows bili's own policy. An empty cache sample displays as a dash.
+Open a new session for an enabled provider. Ask the model to call `acp_status` and report the window and compressed block count. Type `/bili` or choose **Context compression** in the command center. Zero blocks are normal in a short conversation. A status query inspects the session. Compression follows bili's own policy. An empty cache sample displays as a dash.
+
+### Provider routing
+
+- **Antigravity** uses `CLOUD_CODE_URL` with the original `agy acp` command and version check.
+- **Codex** gets a per-process `-c openai_base_url=…` argument for the built-in OpenAI provider. Select **ChatGPT** for subscription login, **OpenAI API** for API keys or **Use Codex settings** to preserve an existing gateway. Custom `model_provider` configurations are unsupported.
+- **Claude Code** uses the Anthropic Messages endpoint in user settings or `ANTHROPIC_BASE_URL`, defaulting to Anthropic. The launcher merges the endpoint with inline SDK settings. A separately supplied settings file or inline endpoint takes precedence. Bedrock, Vertex and Foundry are unsupported.
+
+Codex model discovery stays separate from routing. The plugin leaves login credentials, `config.toml` and `model_catalog_json` untouched. For example, Magpie can manage the list while requests go through bili to ChatGPT. Gateway-only aliases may be unavailable at the official upstream. When a standard `[mcp_servers.bili]` block exists, routed app servers temporarily disable that entry to avoid duplicate tools. Standalone Codex keeps its original MCP settings.
+
+Confirm the session's metrics after its first request. Authentication, quota and balance are still enforced by the upstream.
 
 ### Migration
 
@@ -34,7 +44,7 @@ Save changes in the plugin's **Settings** tab. For an existing session, wait unt
 | Enable compression | On by default. Turning it off skips injection and stops the managed process. |
 | Workspaces | Blank includes all. Otherwise match exact workspace IDs or absolute working directories separated by commas or newlines. |
 | Session compression | The panel can inherit policy, enable or disable for the next open. This persists in Paseo agent metadata, overrides the workspace list and respects the global switch. |
-| Continue if unavailable | On by default. Opens with the original environment and logs a warning if proxy checks fail. Turn off to reject affected opens on failure. |
+| Continue if unavailable | On by default. Logs a warning on failure. Explicit Codex native routes go directly to the selected upstream, other providers keep the original launch settings. Turn off to reject affected opens on failure. |
 | Managed proxy | Runs `bili start` on IPv4 loopback. Port 0 selects a free port. A fixed port from 1024 to 65535 keeps the address stable across plugin reloads. Restarts within one plugin lifetime reuse the selected port. |
 | External proxy | Use a trusted loopback HTTP origin such as `http://127.0.0.1:8787`. The external service controls its own process, upstream and budgets. |
 | Upstream proxy | Automatic, direct or a manual HTTP(S) origin without embedded credentials. |
@@ -47,9 +57,9 @@ For **Context windows**, an example is `{"gemini-4-neon-xhigh":1048576}`. For **
 
 ## Operation and privacy
 
-- On interactive create, resume, import and refresh, `agent.open.before` injects `CLOUD_CODE_URL=http://127.0.0.1:<port>/bili/<HTTPS-origin>` once healthy. Both bypass variables merge process, provider and request lists with `127.0.0.1,localhost,::1`. The original version check and ACP arguments remain intact.
+- For Antigravity interactive create, resume, import and refresh, `agent.open.before` injects `CLOUD_CODE_URL=http://127.0.0.1:<port>/bili/<HTTPS-origin>` once healthy. Both bypass variables merge process, provider and request lists with `127.0.0.1,localhost,::1`. The original version check and ACP arguments remain intact.
 - The plugin checks process ownership, retries unexpected exits with backoff and enables bili's parent watchdog. Manual stop pauses recovery. Reload, disable and removal release the managed child. **Fail-open applies at session open only.** Wait for active turns to finish before changing or stopping the proxy.
-- The panel polls `/__bili/health`, `/__bili/stats` and `/__bili/cache-report` every five seconds while mounted. It matches the exact persisted ACP conversation ID. Overview shows the five most recent sessions plus tunnel, unknown path and conflict counts. Statistics may reappear only after a new request following a restart.
+- The panel polls `/__bili/health`, `/__bili/stats` and `/__bili/cache-report` every five seconds while mounted. It matches the exact ACP conversation, Codex thread or Claude session ID. Overview shows the five most recent sessions plus tunnel, unknown path and conflict counts. Statistics may reappear only after a new request following a restart.
 - Local health cannot verify Google connectivity. Check upstream access, sign-in and `paseo plugin logs paseo-billion-context` for failures. The Web UI button opens `/__bili/` on loopback and assumes the client runs on the daemon host.
 - bili processes full model traffic and manages its own configuration and conversation storage. The plugin leaves those files under bili's control. Panel RPCs return selected metrics and IDs, excluding prompts, titles, raw reports and proxy credentials. Protect the host and its local Web UI.
 

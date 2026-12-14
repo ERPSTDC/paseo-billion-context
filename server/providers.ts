@@ -10,6 +10,7 @@ export function sessionOverride(metadata?: Readonly<Record<string, unknown>>): b
 
 export function enabledFor(request: PluginSessionOpenRequest, settings: Settings): boolean {
   if (!settings.enabled || request.purpose !== "interactive") return false;
+  if (!providers.get(request.provider)?.enabled(settings)) return false;
   const override = sessionOverride(request.metadata);
   if (override !== null) return override;
   const list = settings.workspaces.split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
@@ -29,6 +30,8 @@ export function mergeNoProxy(...sources: unknown[]): string {
 }
 
 interface Adapter {
+  enabled(settings: Settings): boolean;
+  cli?: boolean;
   environment(baseUrl: string, settings: Settings): Record<string, string>;
   conversationId(persistence: unknown): string | undefined;
 }
@@ -44,6 +47,7 @@ function fromProviderData(value: unknown) {
 }
 
 const antigravity: Adapter = {
+  enabled: (settings) => settings.antigravity,
   environment: (baseUrl, settings) => ({
     CLOUD_CODE_URL: baseUrl + "/bili/" + new URL(settings.target).origin,
   }),
@@ -62,7 +66,23 @@ const antigravity: Adapter = {
 };
 
 // Only register providers with a verified launch protocol and session identity.
-export const providers = new Map<string, Adapter>([["antigravity", antigravity]]);
+function cli(provider: "codex" | "claude"): Adapter {
+  return {
+    cli: true,
+    enabled: (settings) => settings[provider],
+    environment: () => ({}),
+    conversationId(persistence) {
+      const id = record(persistence)?.sessionId;
+      return typeof id === "string" && id ? id : undefined;
+    },
+  };
+}
+
+export const providers = new Map<string, Adapter>([
+  ["antigravity", antigravity],
+  ["codex", cli("codex")],
+  ["claude", cli("claude")],
+]);
 
 export function inject(
   request: PluginSessionOpenRequest,
