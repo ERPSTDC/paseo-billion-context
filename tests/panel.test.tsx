@@ -54,6 +54,8 @@ async function render(t: TestContext, id: string, locale: string, mode: Status["
   const contribute = new Function("require", "module", bundle + "\nreturn module.exports.default;")(load, {});
   const props = { theme: { colors: {} }, params: { agentId: "agent-1" } };
   const screens = new Map<string, ComponentType<typeof props>>();
+  const transformers = new Set<unknown>();
+  const renderers = new Set<unknown>();
   const register = (item: { id: string; Component: ComponentType<typeof props> }) => {
     screens.set(item.id, item.Component);
     return () => screens.delete(item.id);
@@ -61,9 +63,19 @@ async function render(t: TestContext, id: string, locale: string, mode: Status["
   const dispose = contribute({
     addAgentPanel: register, addSettingsScreen: register,
     addCommandCenterItem: () => () => {}, addSlashCommand: () => () => {},
+    addTimelineTransformer: (item: unknown) => {
+      transformers.add(item);
+      return () => transformers.delete(item);
+    },
+    addTimelineRenderer: (item: unknown) => {
+      renderers.add(item);
+      return () => renderers.delete(item);
+    },
   });
   const Screen = screens.get(id);
   assert.ok(Screen);
+  assert.equal(transformers.size, 1);
+  assert.equal(renderers.size, 2);
   const invoke = async (method: string, input: unknown) => {
     if (method === "proxy.status") {
       assert.deepEqual(input, id === "compression" ? { agentId: "agent-1" } : {});
@@ -86,6 +98,8 @@ async function render(t: TestContext, id: string, locale: string, mode: Status["
     await act(() => tree.unmount());
     await dispose();
     assert.equal(screens.size, 0);
+    assert.equal(transformers.size, 0);
+    assert.equal(renderers.size, 0);
     runtime.dispose();
   });
   return {

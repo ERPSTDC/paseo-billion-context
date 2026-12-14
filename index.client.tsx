@@ -1,7 +1,19 @@
 import type { PluginAgentCommandContext, PluginAgentPanelProps, PluginClientContext } from "@getpaseo/plugin/client";
+import { compressionSchema } from "./client/compression.ts";
 import { messages } from "./client/messages.ts";
+import {
+  ACP_NOTICE_TRANSFORMER_ID,
+  COMPRESSION_NOTICE_KIND,
+  COMPRESSION_NOTICE_VERSION,
+  CompressionNoticeItem,
+  STATUS_NOTICE_KIND,
+  STATUS_NOTICE_VERSION,
+  StatusNoticeItem,
+  transformAcpNotice,
+} from "./client/notice.tsx";
 import { AgentPanel, Overview } from "./client/panel.tsx";
 import { SettingsScreen } from "./client/settings.tsx";
+import { statusNoticeSchema } from "./client/status-notice.ts";
 import { settingsDefinition } from "./shared/settings.ts";
 
 const openPanel = ({ workspaceLayout, agent }: PluginAgentCommandContext) => {
@@ -32,6 +44,23 @@ export default function contribute(client: PluginClientContext) {
       onSelect: () => client.openSettings("overview"),
     }),
     client.addSlashCommand({ name: "bili", description: title, argumentHint: "", context: "agent", onSubmit: openPanel }),
+    client.addTimelineTransformer({
+      id: ACP_NOTICE_TRANSFORMER_ID,
+      query: { itemType: "assistant_message" },
+      transform: transformAcpNotice,
+    }),
+    client.addTimelineRenderer({
+      kind: COMPRESSION_NOTICE_KIND,
+      version: COMPRESSION_NOTICE_VERSION,
+      schema: compressionSchema,
+      Component: CompressionNoticeItem,
+    }),
+    client.addTimelineRenderer({
+      kind: STATUS_NOTICE_KIND,
+      version: STATUS_NOTICE_VERSION,
+      schema: statusNoticeSchema,
+      Component: StatusNoticeItem,
+    }),
   ];
   return async () => {
     await Promise.all(registrations.reverse().map((remove) => remove()));
