@@ -4,9 +4,17 @@
 
 Use `bili` context compression in interactive Antigravity CLI, Codex and Claude Code sessions in Paseo. Each host runs one managed proxy or connects to an existing local instance. Type `/bili` for the current conversation's context usage, compression blocks and cache hits. Antigravity is on by default. Enable Codex and Claude Code individually under **Providers**. History playback is skipped.
 
+## Preview
+
+The screenshots use sample data. Actual usage and cache hit rates vary by session.
+
+![Session panel showing context usage, compressed blocks and cache hits](assets/preview-session.png)
+
+![Billion Context plugin settings](assets/preview-settings.png)
+
 ## Install
 
-Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires macOS or Linux and Node.js 22.18 or later. Run the following on the **daemon host**. Skip the first line if bili is already installed.
+Requires Paseo 0.21.2 or later and a separate copy of billion-context (`bili`) on the daemon host. Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires macOS or Linux and Node.js 22.18 or later. Run the following on the **daemon host**. Skip the first line if bili is already installed.
 
 ```sh
 npm install -g billion-context@0.1.219
@@ -43,7 +51,7 @@ Save changes in the plugin's **Settings** tab. For an existing session, wait unt
 | --- | --- |
 | Enable compression | On by default. Turning it off skips injection and stops the managed process. |
 | Workspaces | Blank includes all. Otherwise match exact workspace IDs or absolute working directories separated by commas or newlines. |
-| Session compression | The panel can inherit policy, enable or disable for the next open. This persists in Paseo agent metadata, overrides the workspace list and respects the global switch. |
+| Session compression | The panel can inherit policy, enable or disable for the next open. This persists in Paseo agent metadata, overrides the workspace list and respects both global and provider switches. |
 | Continue if unavailable | On by default. Logs a warning on failure. Explicit Codex native routes go directly to the selected upstream, other providers keep the original launch settings. Turn off to reject affected opens on failure. |
 | Managed proxy | Runs `bili start` on IPv4 loopback. Port 0 selects a free port. A fixed port from 1024 to 65535 keeps the address stable across plugin reloads. Restarts within one plugin lifetime reuse the selected port. |
 | External proxy | Use a trusted loopback HTTP origin such as `http://127.0.0.1:8787`. The external service controls its own process, upstream and budgets. |
@@ -61,7 +69,7 @@ For **Context windows**, an example is `{"gemini-4-neon-xhigh":1048576}`. For **
 - The plugin checks process ownership, retries unexpected exits with backoff and enables bili's parent watchdog. Manual stop pauses recovery. Reload, disable and removal release the managed child. **Fail-open applies at session open only.** Wait for active turns to finish before changing or stopping the proxy.
 - The panel polls `/__bili/health`, `/__bili/stats` and `/__bili/cache-report` every five seconds while mounted. It matches the exact ACP conversation, Codex thread or Claude session ID. Overview shows the five most recent sessions plus tunnel, unknown path and conflict counts. Statistics may reappear only after a new request following a restart.
 - Local health cannot verify Google connectivity. Check upstream access, sign-in and `paseo plugin logs paseo-billion-context` for failures. The Web UI button opens `/__bili/` on loopback and assumes the client runs on the daemon host.
-- bili processes full model traffic and manages its own configuration and conversation storage. The plugin leaves those files under bili's control. Panel RPCs return selected metrics and IDs, excluding prompts, titles, raw reports and proxy credentials. Protect the host and its local Web UI.
+- The plugin reads proxy and provider environment settings and, for the corresponding CLI, Codex `config.toml` or Claude Code `settings.json`. Local bili processes full model traffic, forwards prompts and tool results to the selected upstream and stores sessions on the daemon host. The plugin leaves those files under bili's control. Panel RPCs return selected metrics and IDs, excluding prompts, titles, raw reports and proxy credentials. Protect the host and its local Web UI.
 
 ## Develop
 

@@ -1,9 +1,13 @@
-Use `/bili` in an Antigravity, Codex or Claude Code session to inspect context usage, compressed blocks and cache hits. Choose whether this session inherits the workspace policy or explicitly enables or disables compression the next time it opens.
+Billion Context routes interactive Paseo sessions through a local `bili` proxy for context compression. Type `/bili` to see context usage, compressed blocks and cache hits. History playback skips the proxy.
 
-## Getting started
+The plugin starts one shared process on the daemon host by default. You can point it to an existing trusted HTTP proxy running `bili` on loopback instead.
 
-1. Install [billion-context](https://github.com/ranxianglei/billion-context) on the Paseo host, verify `bili --version` and sign in to your CLI.
-2. Check **Overview**. The plugin manages a shared local process and detects upstream proxy settings by default. You can select an existing loopback proxy in **Settings**.
-3. Enable the provider in Settings and open a new session and ask the model to call `acp_status` to check effective budgets.
+You need Paseo 0.21.2 or later, a separate copy of [billion-context](https://github.com/ranxianglei/billion-context) on the daemon host and a signed-in CLI. The tested macOS setup used `bili` 0.1.219 and `agy` 1.5.30. Codex and Claude Code routing requires macOS or Linux with Node.js 22.18 or later.
 
-Stopping or restarting the proxy may interrupt requests for every connected session. If you previously set `CLOUD_CODE_URL`, see the [migration guide](https://github.com/kogekiplay/paseo-billion-context/blob/main/README.en.md#migration).
+- **Antigravity** is on by default and uses Google Cloud Code unless you change the origin.
+- **Codex** is off by default. It supports the built-in OpenAI provider and reads `config.toml` and environment variables for routing. You can select ChatGPT or the OpenAI API explicitly.
+- **Claude Code** is off by default. It reads `settings.json` and environment variables for the Anthropic Messages endpoint. Bedrock, Vertex and Foundry are unsupported.
+
+Compression starts enabled for all workspaces. A session can override the workspace filter on its next open, subject to the global and provider switches. By default, sessions can open without compression if proxy setup fails. Stopping or restarting the shared process can interrupt all active requests through it.
+
+Local `bili` stores sessions on the daemon host and forwards model requests, including prompts, tool results and authentication data, to the selected upstream. Choose trusted endpoints. Automatic proxy detection reads host environment variables and, on macOS, system proxy settings. The panel receives session IDs and metrics without conversation text.

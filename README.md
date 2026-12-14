@@ -6,9 +6,17 @@
 
 默认接入 Antigravity。Codex 和 Claude Code 可在插件设置中单独开启。只处理交互式会话，跳过历史回放。
 
+## 预览
+
+以下截图使用示例数据。实际用量和缓存命中率随会话而变化。
+
+![会话面板中的上下文用量、压缩块和缓存命中率](assets/preview-session.zh-CN.png)
+
+![Billion Context 插件设置](assets/preview-settings.zh-CN.png)
+
 ## 安装
 
-在 **Paseo daemon 所在主机** 上操作。已在 macOS 上使用 Paseo 0.21.2、`agy` 1.5.30 和 `bili` 0.1.219 验证。Codex 和 Claude Code 接入适用于 macOS / Linux，主机需要 Node.js ≥ 22.18。先确认所用 CLI 已登录且能在 Paseo 中正常运行。
+需要 Paseo ≥ 0.21.2。在 **Paseo daemon 所在主机** 上单独准备 billion-context（`bili`）。已在 macOS 上使用 Paseo 0.21.2、`agy` 1.5.30 和 `bili` 0.1.219 验证。Codex 和 Claude Code 接入适用于 macOS / Linux，主机需要 Node.js ≥ 22.18。先确认所用 CLI 已登录且能在 Paseo 中正常运行。
 
 ```sh
 # 已安装 bili 时可跳过第一行
@@ -49,7 +57,7 @@ Codex 适配内置 OpenAI provider 和常规顶层配置，不替换自定义 `m
 | --- | --- |
 | 启用压缩 | 默认开启。关闭时跳过注入，停止受管代理。 |
 | 工作区 | 留空表示全部。按逗号或换行分隔，精确匹配工作区 ID 或工作目录绝对路径。 |
-| 会话压缩策略 | 面板内选择「跟随设置」「开启」或「关闭」。单会话设置保存在 Paseo agent 元数据中，优先于工作区列表，始终受总开关限制。 |
+| 会话压缩策略 | 面板内选择「跟随设置」「开启」或「关闭」。单会话设置保存在 Paseo agent 元数据中，优先于工作区列表，仍受总开关和对应类型开关限制。 |
 | 故障时放行 | 默认开启。代理失败时告警并使用原启动配置。显式选定 Codex 官方上游时，放行也直连该上游。关闭后，符合条件的会话在代理不可用时启动失败。 |
 | 插件托管 | 默认运行 `bili start`，只监听 IPv4 回环。端口 0 自动分配，亦可指定空闲端口 1024–65535。进程重启沿用原端口，插件重载后自动端口可能改变。长期使用建议固定端口。 |
 | 外部代理 | 填写可信的本机 HTTP 地址，如 `http://127.0.0.1:8787`。外部实例自行管理上游和模型预算。插件只检测和使用，不会启动或停止它。 |
@@ -70,11 +78,11 @@ Codex 适配内置 OpenAI provider 和常规顶层配置，不替换自定义 `m
 
 ## 工作原理与故障排查
 
-- `agent.open.before` 在创建、恢复、刷新或导入交互会话时运行。对 Antigravity，代理健康后将 `CLOUD_CODE_URL` 设为 `http://127.0.0.1:<port>/bili/<HTTPS源站>`，同时合并进程、provider 和本次请求中两种大小写的免代理列表，加入 `127.0.0.1,localhost,::1`。保留 `agy --version  # 或 codex --version、claude --version` 和原有 ACP 启动参数。
+- `agent.open.before` 在创建、恢复、刷新或导入交互会话时运行。对 Antigravity，代理健康后将 `CLOUD_CODE_URL` 设为 `http://127.0.0.1:<port>/bili/<HTTPS源站>`，同时合并进程、provider 和本次请求中两种大小写的免代理列表，加入 `127.0.0.1,localhost,::1`。保留 `agy --version` 和原有 ACP 启动参数。
 - 受管进程启用父进程监控，校验健康响应中的进程 ID，并在异常退出后自动重试。手动停止会暂停保活，点击启动即可恢复。插件重载、禁用或卸载会清理受管子进程。**故障放行只作用于打开会话时**，无法修复已经发出的请求。重启或切换代理前先等当前轮结束。
 - 面板打开时每 5 秒从主机读取 `/__bili/health`、`/__bili/stats` 和 `/__bili/cache-report`。当前会话按 Antigravity 的 Conversation ID、Codex 的线程 ID 或 Claude 的会话 ID 精确匹配。概览列出最近 5 个会话，诊断显示透传、未知路径和冲突数。重启后，部分统计要等下一次请求才会重新出现。
 - 代理健康只表示本地服务可用。若模型请求超时，检查上游代理和登录状态。可运行 `paseo plugin logs paseo-billion-context` 查看插件告警。Web 界面按钮打开 `/__bili/`，回环地址适用于与 daemon 同机的客户端。
-- `bili` 处理完整的模型流量，使用它自己的本地配置和会话存储。插件不重写该配置。面板 RPC 只返回必要的会话标识和统计，不返回对话内容、标题、原始缓存报告或上游代理凭据。请保护好本机存储和 Web 界面。
+- 插件读取代理和 provider 环境变量，并按接入类型读取 Codex 的 `config.toml` 或 Claude Code 的 `settings.json`。本地 `bili` 处理完整模型流量，将提示词和工具结果转发给所选上游，并在 daemon 主机上存储会话。插件不重写这些配置文件。面板 RPC 只返回必要的会话标识和统计，不返回对话内容、标题、原始缓存报告或上游代理凭据。请保护好本机存储和 Web 界面。
 
 ## 开发
 

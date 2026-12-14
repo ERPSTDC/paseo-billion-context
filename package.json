@@ -1,10 +1,10 @@
 {
   "name": "paseo-billion-context",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Manage billion-context and monitor context compression in Paseo sessions for Antigravity, Codex and Claude Code.",
+  "description": "Compress context and track cache hits in Paseo sessions for Antigravity, Codex and Claude Code through a shared local bili proxy.",
   "repository": "github:kogekiplay/paseo-billion-context",
   "engines": {
     "node": ">=22.18"
@@ -12,6 +12,7 @@
   "files": [
     "paseo-plugin.json",
     "OVERVIEW*.md",
+    "assets/",
     "index.client.tsx",
     "index.server.ts",
     "client/",

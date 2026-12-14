@@ -1,12 +1,15 @@
 {
   "id": "paseo-billion-context",
   "name": "Billion Context",
-  "description": "Run a shared local bili proxy for Antigravity, Codex and Claude Code. Track context compression and cache hits.",
+  "description": "Compress context and track cache hits in Paseo sessions for Antigravity, Codex and Claude Code through a shared local bili proxy.",
+  "icon": "assets/icon.png",
+  "media": ["assets/preview-session.png", "assets/preview-settings.png"],
   "requirements": { "paseo": ">=0.21.2" },
   "translations": {
     "zh-CN": {
       "name": "Billion Context",
-      "description": "为 Antigravity、Codex 和 Claude Code 托管本地 bili 代理，查看上下文压缩与缓存命中情况。"
+      "description": "通过共享的本地 bili 代理压缩 Paseo 中 Antigravity、Codex 和 Claude Code 会话的上下文，并查看缓存命中率。",
+      "media": ["assets/preview-session.zh-CN.png", "assets/preview-settings.zh-CN.png"]
     }
   }
 }

@@ -1,9 +1,13 @@
-在 Antigravity、Codex 或 Claude Code 会话中输入 `/bili`，查看上下文用量、压缩块和缓存命中率。通过「压缩策略」为单个会话选择开启、关闭或跟随工作区设置。更改在下次打开会话时生效。
+Billion Context 通过本地 `bili` 代理压缩 Paseo 交互式会话的上下文。输入 `/bili` 可查看上下文用量、压缩块和缓存命中率。历史回放会跳过代理接入。
 
-## 开始使用
+插件默认在 daemon 主机上启动一个共享进程，也可连接该主机回环地址上已有的可信 `bili` HTTP 代理。
 
-1. 在 Paseo 主机上安装 [billion-context](https://github.com/ranxianglei/billion-context)，确认 `bili --version` 可用，并登录使用的 CLI。
-2. 在「概览」检查代理状态。默认托管一个本地进程并自动检测上游代理。也可以在「设置」中选择已有的外部代理。
-3. 在「接入范围」中启用需要的类型并新建会话，让模型调用 `acp_status` 检查实际窗口和输出预算。
+需要 Paseo 0.21.2 或更高版本，daemon 主机上需另备 [billion-context](https://github.com/ranxianglei/billion-context)，并登录所用 CLI。macOS 验证环境使用 `bili` 0.1.219 和 `agy` 1.5.30。Codex 和 Claude Code 接入要求 macOS 或 Linux，且 Node.js 版本至少为 22.18。
 
-所有受管会话共享该进程。停止或重启可能中断请求。若曾手动配置 `CLOUD_CODE_URL`，请先阅读 [迁移说明](https://github.com/kogekiplay/paseo-billion-context#从静态环境变量迁移)。
+- **Antigravity** 默认开启，上游默认为 Google Cloud Code，可更改源站。
+- **Codex** 默认关闭。仅支持内置 OpenAI provider，默认从 `config.toml` 和环境变量读取路由配置，也可指定 ChatGPT 或 OpenAI API。
+- **Claude Code** 默认关闭。从 `settings.json` 和环境变量读取 Anthropic Messages 地址，不支持 Bedrock、Vertex 或 Foundry。
+
+压缩总开关默认开启，范围涵盖全部工作区。单会话策略可覆盖工作区筛选，下次打开会话时生效，仍受总开关和对应类型开关限制。代理接入失败时，默认允许会话跳过压缩继续启动。停止或重启共享进程可能中断所有经过该代理的请求。
+
+本地 `bili` 在 daemon 主机上存储会话，并将包含提示词、工具结果和认证信息的模型请求转发给所选上游。请只选择可信地址。自动检测网络代理时，插件会读取主机环境变量，在 macOS 上还会读取系统代理设置。统计面板接收会话标识和指标，不接收对话正文。
