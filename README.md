@@ -1,11 +1,85 @@
-# paseo-billion-context
+# Paseo Billion Context
 
-A [Paseo](https://paseo.sh) plugin that integrates [`billion-context`](https://github.com/ranxianglei/billion-context) context compression into Paseo-managed agents — starting with Antigravity CLI (`agy acp`), with extensible lifecycle injection (`agent.open.before`) and an in-app observability dashboard.
+[English](README.en.md) · [Paseo](https://paseo.sh) · [billion-context](https://github.com/ranxianglei/billion-context)
 
-## Status
+在 Paseo 的 Antigravity CLI 会话里使用 `bili` 压缩上下文。插件托管一个共享的本地代理，支持按工作区或会话开关。输入 `/bili` 可查看当前会话的上下文用量、压缩块、缓存命中率和诊断信息。
 
-Initial repository scaffold created after Plan A end-to-end verification (`bili 0.1.219` + `agy 1.5.29` + Paseo `antigravity-provider`). Implementation of Plan B (native Paseo plugin) is tracked in this repository.
+当前仅支持交互式 `antigravity` 会话。历史回放、Codex 和 Claude Code 保持原有启动方式。
 
-## License
+## 安装
 
-MIT
+在 **Paseo daemon 所在主机** 上操作。已在 macOS 上使用 Paseo 0.21.2、`agy` 1.5.30 和 `bili` 0.1.219 验证。先确保 Paseo 能直接使用已登录的 Antigravity。
+
+```sh
+# 已安装 bili 时可跳过第一行
+npm install -g billion-context@0.1.219
+bili --version
+agy --version
+paseo plugin install git:kogekiplay/paseo-billion-context
+```
+
+1. 在 Paseo 客户端允许加载 **Billion Context**。插件代码在主机与客户端运行，仅安装可信来源。
+2. 打开「设置 → 插件 → Billion Context → 概览」，确认显示「运行中」，检查上游代理来源。若找不到 `bili`，在设置中填入 `command -v bili` 输出的绝对路径。
+3. 新建 Antigravity 会话，发送「请调用内置 acp_status，报告上下文窗口和压缩块数」。再输入 `/bili`，或在命令中心选择「上下文压缩」。
+4. 新会话压缩块为 0 属正常现象。`acp_status` 查询状态，`bili` 会随对话增长按自身策略提供压缩。首次请求可能没有缓存样本，面板显示「—」。
+
+### 从静态环境变量迁移
+
+先备份 Paseo 的 `config.json`，让插件在独立端口启动，确认概览健康。只移除 `agents.providers.antigravity.env` 中原来为 `bili` 设置的 `CLOUD_CODE_URL`，并将 `NO_PROXY` 和 `no_proxy` 恢复为改动前的值。保留其他变量，然后运行 `paseo reload`。
+
+未清理的静态地址在关闭插件或故障放行时仍然生效。保持旧代理运行，等已使用它的会话结束或重开后再自行停用。不要同时通过两个代理写入同一个会话。无需改动 provider 的 `command` 或 `wrap`。
+
+## 配置
+
+在插件的「设置」页编辑，点击「保存」。设置存放在 Paseo 主机上。更改路由后，在当前轮结束时执行 `paseo agent reload <agent-id>` 让已有会话重新打开。重开会打断运行中的请求。
+
+| 设置 | 默认值与行为 |
+| --- | --- |
+| 启用压缩 | 默认开启。关闭时跳过注入，停止受管代理。 |
+| 工作区 | 留空表示全部。按逗号或换行分隔，精确匹配工作区 ID 或工作目录绝对路径。 |
+| 会话压缩策略 | 面板内选择「跟随设置」「开启」或「关闭」。单会话设置保存在 Paseo agent 元数据中，优先于工作区列表，始终受总开关限制。 |
+| 故障时放行 | 默认开启。健康检查或配置读取失败时记录告警并保留原启动环境。关闭后，符合条件的会话在代理不可用时启动失败。 |
+| 插件托管 | 默认运行 `bili start`，只监听 IPv4 回环。端口 0 自动分配，亦可指定空闲端口 1024–65535。进程重启沿用原端口，插件重载后自动端口可能改变。长期使用建议固定端口。 |
+| 外部代理 | 填写可信的本机 HTTP 地址，如 `http://127.0.0.1:8787`。外部实例自行管理上游和模型预算。插件只检测和使用，不会启动或停止它。 |
+| 上游代理 | 自动检测、手动指定或直连。手动模式只接受不含账号密码的 HTTP(S) 代理地址。 |
+| Cloud Code 地址 | 默认 `https://daily-cloudcode-pa.googleapis.com`。必须使用可信的 HTTPS 源站，不带路径、查询参数或凭据。该站点会收到 Antigravity 请求和认证信息。 |
+| 上下文窗口、最大输出 | 受管模式下可分别填写模型 ID 到正整数 token 数的 JSON 对象。默认留空，沿用 bili。 |
+
+**自动检测**优先使用主机环境中的 `BILI_UPSTREAM_PROXY`，再检查大小写两种形式的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，最后读取 macOS 的 HTTPS / HTTP 系统代理。没有可用配置时直连。普通代理检测会尊重 `NO_PROXY`。不解析 PAC 脚本或 SOCKS 地址。系统代理变化后，可在概览中重启受管代理。
+
+**模型预算**需要匹配面板显示的实际模型 ID，包括推理档位。下面仅演示格式，请按上游实际支持的限制填写。
+
+| 字段 | 示例 |
+| --- | --- |
+| 上下文窗口 | `{"gemini-4-neon-xhigh":1048576}` |
+| 最大输出 | `{"gemini-4-neon-xhigh":65536}` |
+
+在 `bili` 0.1.219 的实测中，部分 Gemini 4 模型会回退到 200,000 的窗口，另一些模型即便窗口为 1,048,576，也可能把 262,144 的请求输出限制为 65,536。窗口和最大输出是两个独立限制。覆盖通过 `BILI_LAUNCHER_MODEL_WINDOWS` 和 `BILI_LAUNCHER_MODEL_MAX_OUTPUTS` 传给受管进程，客户端运行时信息和上游限制仍可能生效。用 `acp_status` 的 `OUTPUT BUDGET CLAMP` 核对实际结果。
+
+## 工作原理与故障排查
+
+- `agent.open.before` 在创建、恢复、刷新或导入交互会话时运行。代理健康后，插件仅合并环境变量，将 `CLOUD_CODE_URL` 设为 `http://127.0.0.1:<port>/bili/<HTTPS源站>`，同时合并进程、provider 和本次请求中两种大小写的免代理列表，加入 `127.0.0.1,localhost,::1`。保留 `agy --version` 和原有 ACP 启动参数。
+- 受管进程启用父进程监控，校验健康响应中的进程 ID，并在异常退出后自动重试。手动停止会暂停保活，点击启动即可恢复。插件重载、禁用或卸载会清理受管子进程。**故障放行只作用于打开会话时**，无法修复已经发出的请求。重启或切换代理前先等当前轮结束。
+- 面板打开时每 5 秒从主机读取 `/__bili/health`、`/__bili/stats` 和 `/__bili/cache-report`。当前会话按 ACP 持久化的 Conversation ID 精确匹配。概览列出最近 5 个会话，诊断显示透传、未知路径和冲突数。重启后，部分统计要等下一次请求才会重新出现。
+- 代理健康只表示本地服务可用。若模型请求超时，检查上游代理和登录状态。可运行 `paseo plugin logs paseo-billion-context` 查看插件告警。Web 界面按钮打开 `/__bili/`，回环地址适用于与 daemon 同机的客户端。
+- `bili` 处理完整的模型流量，使用它自己的本地配置和会话存储。插件不重写该配置。面板 RPC 只返回必要的会话标识和统计，不返回对话内容、标题、原始缓存报告或上游代理凭据。请保护好本机存储和 Web 界面。
+
+## 开发
+
+使用 Node.js ≥ 22.18。Paseo 从 TypeScript 入口加载插件，`dist/` 只用于本地构建检查。
+
+```sh
+npm ci
+npm run check
+# 可选，使用真实 bili 和本机模拟上游验证两种模型预算
+BILI_TEST_BINARY="$(command -v bili)" npm test
+# 开发环境安装本地目录
+paseo plugin install "$PWD"
+paseo plugin reload paseo-billion-context
+```
+
+`server/providers.ts` 注册 provider 的环境注入与会话 ID 解析逻辑。`server/proxy.ts` 管理共享进程，`server/metrics.ts` 限制统计响应的大小与字段。添加 provider 前需单独验证它的启动协议、流量转发方式和恢复行为。相关设置和 RPC 契约位于 `shared/`，双语界面位于 `client/`。
+
+卸载前先结束或重开使用代理的会话。运行 `paseo plugin remove paseo-billion-context` 移除插件，外部进程和 bili 会话存储将保留。
+
+[MIT](LICENSE)

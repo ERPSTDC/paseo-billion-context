@@ -3,3 +3,8 @@ dist/
 .tmp/
 .DS_Store
 *.log
+.env
+.env.*
+.paseo/
+.billion-context/
+coverage/
