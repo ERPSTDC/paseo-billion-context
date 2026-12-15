@@ -1,11 +1,18 @@
 import type { PluginAgentCommandContext, PluginAgentPanelProps, PluginClientContext } from "@getpaseo/plugin/client";
+import { ActivityNoticeItem } from "./client/activity-item.tsx";
+import { activityNoticeSchema } from "./client/activity-notice.ts";
 import { compressionSchema } from "./client/compression.ts";
 import { messages } from "./client/messages.ts";
 import {
   ACP_NOTICE_TRANSFORMER_ID,
+  ACTIVITY_NOTICE_KIND,
+  ACTIVITY_NOTICE_VERSION,
   COMPRESSION_NOTICE_KIND,
   COMPRESSION_NOTICE_VERSION,
   CompressionNoticeItem,
+  SIGNATURE_NOTICE_KIND,
+  SIGNATURE_NOTICE_VERSION,
+  SignatureNoticeItem,
   STATUS_NOTICE_KIND,
   STATUS_NOTICE_VERSION,
   StatusNoticeItem,
@@ -13,6 +20,7 @@ import {
 } from "./client/notice.tsx";
 import { AgentPanel, Overview } from "./client/panel.tsx";
 import { SettingsScreen } from "./client/settings.tsx";
+import { signatureNoticeSchema } from "./client/signature-notice.ts";
 import { statusNoticeSchema } from "./client/status-notice.ts";
 import { settingsDefinition } from "./shared/settings.ts";
 
@@ -60,6 +68,18 @@ export default function contribute(client: PluginClientContext) {
       version: STATUS_NOTICE_VERSION,
       schema: statusNoticeSchema,
       Component: StatusNoticeItem,
+    }),
+    client.addTimelineRenderer({
+      kind: SIGNATURE_NOTICE_KIND,
+      version: SIGNATURE_NOTICE_VERSION,
+      schema: signatureNoticeSchema,
+      Component: SignatureNoticeItem,
+    }),
+    client.addTimelineRenderer({
+      kind: ACTIVITY_NOTICE_KIND,
+      version: ACTIVITY_NOTICE_VERSION,
+      schema: activityNoticeSchema,
+      Component: ActivityNoticeItem,
     }),
   ];
   return async () => {

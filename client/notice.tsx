@@ -6,8 +6,10 @@ import {
   type PluginTimelineTransformerContribution,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { parseActivityNotice } from "./activity-notice.ts";
 import { parseCompression, type CompressionNotice } from "./compression.ts";
 import { messages } from "./messages.ts";
+import { parseSignatureNotice, type SignatureNotice } from "./signature-notice.ts";
 import { parseStatusNotice, type StatusNotice } from "./status-notice.ts";
 
 export const ACP_NOTICE_TRANSFORMER_ID = "acp-notice";
@@ -15,6 +17,10 @@ export const COMPRESSION_NOTICE_KIND = "compression-notice";
 export const COMPRESSION_NOTICE_VERSION = 1;
 export const STATUS_NOTICE_KIND = "status-notice";
 export const STATUS_NOTICE_VERSION = 1;
+export const SIGNATURE_NOTICE_KIND = "signature-notice";
+export const SIGNATURE_NOTICE_VERSION = 1;
+export const ACTIVITY_NOTICE_KIND = "activity-notice";
+export const ACTIVITY_NOTICE_VERSION = 1;
 
 export const transformAcpNotice: PluginTimelineTransformerContribution<"assistant_message">["transform"] = ({
   item,
@@ -41,10 +47,32 @@ export const transformAcpNotice: PluginTimelineTransformerContribution<"assistan
       }],
     };
   }
+  const signature = parseSignatureNotice(item.text);
+  if (signature) {
+    return {
+      items: [{
+        type: "plugin",
+        kind: SIGNATURE_NOTICE_KIND,
+        version: SIGNATURE_NOTICE_VERSION,
+        data: signature,
+      }],
+    };
+  }
+  const activity = parseActivityNotice(item.text);
+  if (activity) {
+    return {
+      items: [{
+        type: "plugin",
+        kind: ACTIVITY_NOTICE_KIND,
+        version: ACTIVITY_NOTICE_VERSION,
+        data: activity,
+      }],
+    };
+  }
   return undefined;
 };
 
-function resolveMonoFont(platform?: "ios" | "android" | "web") {
+export function resolveMonoFont(platform?: "ios" | "android" | "web") {
   if (platform === "ios") return "ui-monospace";
   if (platform === "web") {
     return "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace";
@@ -52,7 +80,9 @@ function resolveMonoFont(platform?: "ios" | "android" | "web") {
   return "monospace";
 }
 
-function NoticeShell({
+type NoticeTone = "neutral" | "warning" | "danger";
+
+export function NoticeShell({
   theme,
   layout,
   icon,
@@ -62,43 +92,63 @@ function NoticeShell({
   headerLabel,
   raw,
   defaultExpanded = false,
-  warning = false,
+  defaultShowRaw,
+  tone = "neutral",
+  rawShowLabel,
+  rawHideLabel,
   renderDetails,
 }: {
   theme: PluginTimelineItemProps["theme"];
   layout: PluginTimelineItemProps["layout"];
   icon: string;
-  summary: string;
+  summary: ReactNode;
   hint?: string;
   warningText?: string;
   headerLabel: string;
   raw: string;
   defaultExpanded?: boolean;
-  warning?: boolean;
+  defaultShowRaw?: boolean;
+  tone?: NoticeTone;
+  rawShowLabel?: string;
+  rawHideLabel?: string;
   renderDetails: () => ReactNode;
 }) {
   const { t } = useTranslation(messages);
+  const initialShowRaw = defaultShowRaw ?? defaultExpanded;
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [showRaw, setShowRaw] = useState(defaultExpanded);
+  const [showRaw, setShowRaw] = useState(initialShowRaw);
 
   useEffect(() => {
     setExpanded(defaultExpanded);
-    setShowRaw(defaultExpanded);
-  }, [raw, defaultExpanded]);
+    setShowRaw(initialShowRaw);
+  }, [raw, defaultExpanded, initialShowRaw]);
 
   const { colors } = theme;
   const baseSize = theme.fontSize?.base ?? 13;
   const smallSize = theme.fontSize?.sm ?? 12;
   const codeSize = theme.fontSize?.code ?? 12;
   const monoFont = resolveMonoFont(layout?.platform);
-  const rawToggleLabel = t(showRaw ? "noticeHideRaw" : "noticeShowRaw");
-  const iconColor = warning ? colors.statusWarning : colors.foregroundMuted;
+  const rawToggleLabel = showRaw
+    ? (rawHideLabel ?? t("noticeHideRaw"))
+    : (rawShowLabel ?? t("noticeShowRaw"));
+  const isDanger = tone === "danger";
+  const isWarning = tone === "warning";
+  const iconColor = isDanger
+    ? colors.statusDanger
+    : isWarning
+      ? colors.statusWarning
+      : colors.foregroundMuted;
+  const borderColor = isDanger
+    ? colors.statusDanger
+    : isWarning
+      ? colors.statusWarning
+      : colors.border;
 
   return (
     <View style={[
       styles.container,
-      expanded && {
-        borderColor: warning ? colors.statusWarning : colors.border,
+      (expanded || isDanger) && {
+        borderColor,
         backgroundColor: colors.surface1,
       },
     ]}>
@@ -110,7 +160,9 @@ function NoticeShell({
         style={({ pressed }) => [styles.header, pressed && styles.pressed]}
       >
         <View style={styles.iconSlot}>
-          <Icon name={icon} size={14} color={iconColor} />
+          <View style={styles.iconNudge}>
+            <Icon name={icon} size={12} color={iconColor} />
+          </View>
         </View>
         <Text
           style={[
@@ -118,7 +170,7 @@ function NoticeShell({
             {
               fontSize: baseSize,
               lineHeight: Math.round(baseSize * 1.4),
-              color: expanded ? colors.foreground : colors.foregroundMuted,
+              color: expanded || isDanger ? colors.foreground : colors.foregroundMuted,
             },
           ]}
         >
@@ -184,14 +236,31 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
   const formatNumber = (n: number) => n.toLocaleString(locale);
   const listSeparator = locale.startsWith("zh") ? "、" : ", ";
 
+  const protectedGroups: NonNullable<CompressionNotice["protectedGroups"]> = (data.protectedGroups ?? []).filter(
+    (g) => g.refs.length > 0 || Boolean(g.anchorRef) || Boolean(g.laterCount),
+  );
   const summary = t("noticeSummary", {
     count: data.blocks,
     blocks: formatNumber(data.blocks),
     tokens: formatNumber(data.tokens),
   });
   const mediaHint = data.mediaCounts.length > 0 ? t("noticeMediaShort") : "";
+  const [firstProtected] = protectedGroups;
+  const protectedHint = !firstProtected
+    ? ""
+    : protectedGroups.length === 1 && firstProtected.refs.length > 0
+      ? t(firstProtected.laterCount ? "noticeProtectedShortMore" : "noticeProtectedShort", {
+        count: firstProtected.refs.length,
+        countLabel: formatNumber(firstProtected.refs.length),
+        laterLabel: formatNumber(firstProtected.laterCount ?? 0),
+      })
+      : t("noticeProtectedShortMulti", {
+        count: protectedGroups.length,
+        groups: formatNumber(protectedGroups.length),
+      });
+  const optionalHint = [mediaHint, protectedHint].filter(Boolean).join(" · ");
   const extraWarningHint = data.hasOtherWarnings ? t("noticeExtraWarnings") : "";
-  const headerLabel = [summary, mediaHint, extraWarningHint].filter(Boolean).join(" · ");
+  const headerLabel = [summary, mediaHint, protectedHint, extraWarningHint].filter(Boolean).join(" · ");
 
   return (
     <NoticeShell
@@ -199,12 +268,12 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
       layout={layout}
       icon={data.hasOtherWarnings ? "AlertTriangle" : "Layers"}
       summary={summary}
-      hint={layout?.compact ? "" : mediaHint}
+      hint={layout?.compact ? "" : optionalHint}
       warningText={extraWarningHint}
       headerLabel={headerLabel}
       raw={data.raw}
       defaultExpanded={data.hasOtherWarnings}
-      warning={data.hasOtherWarnings}
+      tone={data.hasOtherWarnings ? "warning" : "neutral"}
       renderDetails={() => {
         const mediaNote = data.mediaCounts.length === 1
           ? t("noticeMediaSingle", {
@@ -251,6 +320,52 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
                 >
                   {data.foldedAt}
                 </Text>
+              </View>
+            )}
+
+            {protectedGroups.length > 0 && (
+              <View style={styles.metaRow}>
+                <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+                  {t("noticeProtected")}
+                </Text>
+                <View style={styles.protectedGroupList}>
+                  {protectedGroups.map((group, groupIndex) => (
+                    <View
+                      key={`${group.refs.join(",")}-${group.anchorRef ?? ""}-${group.laterCount ?? ""}-${groupIndex}`}
+                      style={[
+                        styles.protectedGroup,
+                        protectedGroups.length > 1 && [styles.protectedGroupStacked, { borderLeftColor: colors.border }],
+                      ]}
+                    >
+                      {group.refs.map((ref, refIndex) => (
+                        <Text
+                          key={`${ref}-${refIndex}`}
+                          selectable
+                          numberOfLines={1}
+                          style={[styles.rangeItem, { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground }]}
+                        >
+                          {ref}
+                        </Text>
+                      ))}
+                      {!!group.anchorRef && (
+                        <Text style={[styles.note, { fontSize: smallSize, lineHeight: Math.round(smallSize * 1.4), color: colors.foregroundMuted }]}>
+                          {t("noticeProtectedAnchor")}{" "}
+                          <Text selectable style={[styles.rangeItem, { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground }]}>
+                            {group.anchorRef}
+                          </Text>
+                        </Text>
+                      )}
+                      {!!group.laterCount && (
+                        <Text style={[styles.note, { fontSize: smallSize, lineHeight: Math.round(smallSize * 1.4), color: colors.foregroundMuted }]}>
+                          {t("noticeProtectedLater", {
+                            count: group.laterCount,
+                            countLabel: formatNumber(group.laterCount),
+                          })}
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                </View>
               </View>
             )}
 
@@ -428,10 +543,70 @@ export function StatusNoticeItem({ item, theme, layout }: PluginTimelineItemProp
   );
 }
 
+export function SignatureNoticeItem({ item, theme, layout }: PluginTimelineItemProps<SignatureNotice>) {
+  const { data } = item;
+  const { t, locale } = useTranslation(messages);
+  const { colors } = theme;
+  const smallSize = theme.fontSize?.sm ?? 12;
+  const monoFont = resolveMonoFont(layout?.platform);
+
+  return (
+    <NoticeShell
+      theme={theme}
+      layout={layout}
+      icon="AlertTriangle"
+      summary={
+        <>
+          <Text style={[styles.emphasis, { color: colors.statusDanger }]}>{t("signatureBadge")}</Text>
+          {" · "}
+          {t("signatureShortReason")}
+        </>
+      }
+      headerLabel={t("signatureHeaderLabel", { tool: data.tool })}
+      raw={data.raw}
+      defaultExpanded
+      defaultShowRaw={false}
+      tone="danger"
+      rawShowLabel={t("signatureShowRaw")}
+      rawHideLabel={t("signatureHideRaw")}
+      renderDetails={() => (
+        <>
+          <Text
+            accessibilityRole="alert"
+            style={[styles.note, { fontSize: smallSize, lineHeight: Math.round(smallSize * 1.45), color: colors.foreground }]}
+          >
+            {t("signatureExplanation")}
+          </Text>
+
+          <View style={styles.metaRow}>
+            <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+              {t("signatureToolLabel")}
+            </Text>
+            <View style={styles.protectedGroup}>
+              <Text
+                selectable
+                style={[styles.metaValue, styles.emphasis, { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground }]}
+              >
+                {data.tool}
+              </Text>
+              <Text style={[styles.note, styles.tabular, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+                {t("signaturePosition", { position: data.position.toLocaleString(locale) })}
+              </Text>
+            </View>
+          </View>
+        </>
+      )}
+    />
+  );
+}
+
 const styles = StyleSheet.create({
+  // Match Paseo native ExpandableBadge geometry (icon center 6.5px, text start 22px, row height 32px)
+  // while keeping symmetric bleed inside host stream padding (20px mobile / 24px desktop).
   container: {
     alignSelf: "stretch",
     minWidth: 0,
+    marginHorizontal: -13,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: "transparent",
@@ -441,18 +616,21 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 8,
-    paddingVertical: 5,
-    gap: 6,
+    paddingVertical: 4,
   },
   pressed: {
     opacity: 0.72,
   },
   iconSlot: {
-    width: 18,
-    height: 18,
+    width: 22,
+    height: 22,
+    marginRight: 4,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  iconNudge: {
+    marginLeft: -1,
   },
   summary: {
     flex: 1,
@@ -463,14 +641,18 @@ const styles = StyleSheet.create({
   warningText: {
     fontWeight: "500",
   },
+  emphasis: {
+    fontWeight: "600",
+  },
   chevronSlot: {
+    marginLeft: 6,
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
   details: {
     borderTopWidth: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 6,
   },
@@ -499,6 +681,22 @@ const styles = StyleSheet.create({
   rangeItem: {
     flexShrink: 0,
     fontVariant: ["tabular-nums"],
+  },
+  protectedGroupList: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  protectedGroup: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    columnGap: 8,
+    rowGap: 2,
+  },
+  protectedGroupStacked: {
+    borderLeftWidth: 2,
+    paddingLeft: 6,
   },
   note: {
     flexShrink: 1,
@@ -559,3 +757,5 @@ const styles = StyleSheet.create({
     padding: 8,
   },
 });
+
+export { styles as noticeStyles };

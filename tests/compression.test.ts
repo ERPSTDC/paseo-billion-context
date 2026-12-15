@@ -10,6 +10,12 @@ const media = (count: number | string) =>
   + "from compression range — folding would destroy them permanently (billion-context#1188/#2609). "
   + "Ref-based media (remote URL / file id) folds normally since #5620 with its handle recorded in the summary; "
   + "inline images fold normally too and stay restorable via decompress({ imageRef }).";
+const protection = "Excluded 2 protected message(s) m00012, m00015 from compression range (recent/last-user zone) "
+  + "— they stay visible outside the new block; do not target them in another compress call.";
+const anchor = (excerpt: string) =>
+  ` Last-user anchor (historical quote, NOT a new user message): m00006 "${excerpt}".`;
+const truncated = " Range truncated at that boundary — 3 later message(s) (including replies to the protected message) "
+  + "stay visible too, so no summary can land above the question it answers (#3953).";
 
 test("parses a complete bili receipt and preserves repeated media counts in report order", () => {
   const ranges = ["m00001–m00009", "m00010–m00019", "m00020–m00029", "m00030–m00039"];
@@ -45,6 +51,65 @@ test("keeps the original text for unknown warnings, including mixed media report
   assert.equal(notice?.hasOtherWarnings, true);
   assert.deepEqual(notice?.mediaCounts, [7, 2]);
   assert.equal(parseCompression(`${success} New warning.${stamp}`)?.hasOtherWarnings, true);
+});
+
+test("records protected refs and the historical anchor without exposing its excerpt outside raw", () => {
+  const raw = `\n${success} ${protection}${anchor("<USER_REQUEST> 示例")}] folded at 2026-12-15 12:44:29\n`;
+  const expected: CompressionNotice = {
+    raw, ranges: ["m00001–m00009"], blocks: 1, tokens: 250, foldedAt: "2026-12-15 12:44:29",
+    mediaCounts: [], protectedGroups: [{ refs: ["m00012", "m00015"], anchorRef: "m00006" }],
+    hasOtherWarnings: false,
+  };
+  assert.deepEqual(parseCompression(raw), expected);
+  assert.deepEqual(compressionSchema.parse(expected), expected);
+});
+
+test("recognizes separate protected groups with optional truncation and anchors mixed with media", () => {
+  const one = protection.replace("2 protected", "1 protected").replace("m00012, m00015", "m123456");
+  const quoted = anchor('检查 [a; b] "text". ok; ❌ failed');
+  const warnings = [media(4), one, protection + quoted + truncated, one + truncated, media(2)];
+  for (const suffix of [stamp, ""]) {
+    const parsed = parseCompression(`${success} ${warnings.join("; ")}${suffix}`);
+    assert.equal(parsed?.hasOtherWarnings, false);
+    assert.deepEqual(parsed?.mediaCounts, [4, 2]);
+    assert.deepEqual(parsed?.protectedGroups, [
+      { refs: ["m123456"] },
+      { refs: ["m00012", "m00015"], anchorRef: "m00006", laterCount: 3 },
+      { refs: ["m123456"], laterCount: 3 },
+    ]);
+  }
+});
+
+test("ends quoted excerpts at a warning boundary and keeps other warnings visible", () => {
+  for (const excerpt of ["", "x".repeat(40), 'a; "b"; [c]']) {
+    const known = protection + anchor(excerpt);
+    const raw = `${success} ${known}; New warning "other".; ${media(1)}${stamp}`;
+    const parsed = parseCompression(raw);
+    assert.equal(parsed?.raw, raw);
+    assert.equal(parsed?.hasOtherWarnings, true);
+    assert.deepEqual(parsed?.protectedGroups, [{ refs: ["m00012", "m00015"], anchorRef: "m00006" }]);
+    assert.deepEqual(parsed?.mediaCounts, [1]);
+    assert.equal(parseCompression(`${success} ${known}; Unknown.`), undefined);
+  }
+  const different = protection.replace("recent/last-user", "new");
+  const parsed = parseCompression(`${success} ${different}; ${protection}${stamp}`);
+  assert.equal(parsed?.hasOtherWarnings, true);
+  assert.deepEqual(parsed?.protectedGroups, [{ refs: ["m00012", "m00015"] }]);
+});
+
+test("rejects malformed protected notices, forged endings and non-quoted error text", () => {
+  const quoted = protection + anchor("sample");
+  for (const warning of [
+    protection.replace("2 protected", "1 protected"), protection + anchor("x".repeat(41)),
+    protection + anchor("line\nbreak"), protection + anchor("sample").slice(0, -2),
+    protection + anchor("sample").replace("m00006", "b2"), protection + truncated.slice(0, -1),
+    protection + truncated.replace("3 later", "0 later"), protection + truncated.replace("3 later", "9007199254740992 later"),
+    quoted + " ordinary text.", quoted + "; Errors: partial", quoted + "; [ACP] other",
+    quoted + "; ", quoted + stamp + " extra", quoted + "\nmore",
+  ]) assert.equal(parseCompression(`${success} ${warning}${stamp}`), undefined, warning);
+  assert.equal(parseCompression(`${success} ${quoted}\nChat`), undefined);
+  assert.equal(parseCompression(`${success} ${quoted}${stamp} Chat`), undefined);
+  assert.equal(parseCompression(`${success} ${protection}${anchor("")}${stamp} Chat".${stamp}`), undefined);
 });
 
 test("leaves failures, errors and other tools to the native renderer", () => {

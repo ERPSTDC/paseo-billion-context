@@ -92,6 +92,47 @@ const SAMPLE_STATUS_CUSTOM_FILTER = [
   "",
 ].join("\n");
 
+const SAMPLE_SIGNATURE_ERROR =
+  "\n⚠ INVALID_ARGUMENT (code 400): Function call is missing a thought_signature in functionCall parts. "
+  + "This is required for tools to work correctly, and missing thought_signature may lead to degraded model performance. "
+  + "Additional data, function call `default_api:read_file` , position 2. "
+  + "Please refer to https://aistudio.google.com/docs/thought-signatures for more details.\n";
+
+const SAMPLE_PROTECTED_END_TO_END =
+  "\n📦 [ACP] Compressed m00010–m00048 → 1 block(s), ~12500 tokens saved. "
+  + "Excluded 2 protected message(s) m00012, m00015 from compression range (recent/last-user zone) — "
+  + "they stay visible outside the new block; do not target them in another compress call. "
+  + 'Last-user anchor (historical quote, NOT a new user message): m00010 "PRIVATE_USER_EXCERPT_DO_NOT_SHOW". '
+  + "Range truncated at that boundary — 3 later message(s) (including replies to the protected message) "
+  + "stay visible too, so no summary can land above the question it answers (#3953).] folded at 2026-04-01 10:05:00\n";
+
+const SAMPLE_ACTIVITY_BLOCKS = [
+  "",
+  "",
+  "---",
+  "",
+  "",
+  "📊 [ACP] acp_status result:",
+  "[acp-status]",
+  "ACTIVE SURFACE: pack=default | host=billion-context 0.1.219 (9c4e7d4b)",
+  "",
+  "COMPRESSED — 1 blocks | 34.4K original → 1.2K summary",
+  "",
+  "  b2 (T1)  34.4K→1.2K  48 msgs  age=2 young nested=[b1]",
+  '    "sample title"',
+  "[/acp-status]",
+  "",
+].join("\n");
+
+const SAMPLE_ACTIVITY_SEARCH_BLOCKS =
+  '\n\n---\n\n\n🔍 [ACP] Found 2 block(s) for "example":\n';
+
+const SAMPLE_ACTIVITY_SEARCH_ORIGINALS =
+  '\n\n---\n\n\n🔍 [ACP] Found 0 summary block(s) for "example" — but 2 folded original(s) match:\n';
+
+const SAMPLE_ACTIVITY_EXPAND =
+  "\n\n---\n\n\n📤 [ACP] Block b2 content — 48 item(s)\n";
+
 function mountClient(t: TestContext) {
   const ui = new Proxy({ useToast: () => ({ show() {}, error: assert.fail }) }, {
     get: (target, key) => Reflect.get(target, key) ?? key,
@@ -133,12 +174,16 @@ function mountClient(t: TestContext) {
     assert.equal(renderers.length, 0);
   });
   assert.equal(transformers.length, 1);
-  assert.equal(renderers.length, 2);
+  assert.equal(renderers.length, 4);
   const findRenderer = (kind: string, version: number) => {
     const match = renderers.find((entry) => entry.kind === kind && entry.version === version);
     assert.ok(match, `missing renderer for ${kind}@${version}`);
     return match;
   };
+  findRenderer("compression-notice", 1);
+  findRenderer("status-notice", 1);
+  findRenderer("signature-notice", 1);
+  findRenderer("activity-notice", 1);
   return { transformer: transformers[0], renderers, findRenderer, dispose };
 }
 
@@ -161,48 +206,50 @@ function collectText(tree: ReactTestRenderer): string {
   return parts.join("");
 }
 
-async function renderNotice(
+async function renderPluginItem(
   t: TestContext,
-  text: string,
+  kind: string,
+  version: number,
+  data: unknown,
   locale: string,
-  phase: "streaming" | "complete" = "complete",
-  compact = false,
+  options: {
+    compact?: boolean;
+    platform?: "ios" | "android" | "web";
+    omitFontSize?: boolean;
+    light?: boolean;
+    findRenderer?: ReturnType<typeof mountClient>["findRenderer"];
+  } = {},
 ) {
-  const { transformer, findRenderer } = mountClient(t);
-  assert.equal(transformer.query.itemType, "assistant_message");
-  const result = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform({
-    item: { type: "assistant_message", text },
-    phase,
-  });
-  assert.ok(result);
-  assert.equal(result.items.length, 1);
-  const transformed = result.items[0];
-  assert.equal(transformed.type, "plugin");
-  const renderer = findRenderer(transformed.kind, transformed.version);
-  const parsed = renderer.schema.safeParse(transformed.data);
-  assert.equal(parsed.success, true);
+  const findRenderer = options.findRenderer ?? mountClient(t).findRenderer;
+  const renderer = findRenderer(kind, version);
+  const parsed = renderer.schema.safeParse(data);
+  assert.equal(parsed.success, true, `schema validation failed for ${kind}@${version}`);
 
   const runtime = new PluginTranslationRuntime({ getLocale: () => locale, subscribe: () => () => {} });
   const Component = renderer.Component as ComponentType<PluginTimelineItemProps>;
+  const colors = options.light
+    ? {
+      surface0: "#ffffff", surface1: "#f5f5f5", surface2: "#ebebeb", border: "#d8d8d8",
+      foreground: "#111111", foregroundMuted: "#666666", accent: "#087", accentForeground: "#ffffff",
+      statusSuccess: "#087", statusWarning: "#b70", statusDanger: "#c22",
+    }
+    : {
+      surface0: "#111", surface1: "#1a1a1a", surface2: "#222", border: "#333",
+      foreground: "#eee", foregroundMuted: "#999", accent: "#4a9", accentForeground: "#fff",
+      statusSuccess: "#4a9", statusWarning: "#d94", statusDanger: "#d44",
+    };
   const props: PluginTimelineItemProps = {
     agentId: "agent-sample",
     theme: {
-      colors: {
-        surface0: "#111", surface1: "#1a1a1a", surface2: "#222", border: "#333",
-        foreground: "#eee", foregroundMuted: "#999", accent: "#4a9", accentForeground: "#fff",
-        statusSuccess: "#4a9", statusWarning: "#d94", statusDanger: "#d44",
-      },
-      fontSize: { sm: 12, base: 13, lg: 15, xl: 17, "2xl": 20, "3xl": 24, "4xl": 28, content: 14, code: 12 },
+      colors,
+      ...(options.omitFontSize
+        ? {}
+        : { fontSize: { sm: 12, base: 13, lg: 15, xl: 17, "2xl": 20, "3xl": 24, "4xl": 28, content: 14, code: 12 } }),
     },
     host: { id: "host-sample", label: "Local" },
-    layout: { compact, platform: "web" },
+    layout: { compact: options.compact ?? false, platform: options.platform ?? "web" },
     timestamp: new Date("2026-04-01T09:30:15.000Z"),
-    item: {
-      type: "plugin",
-      kind: transformed.kind,
-      version: transformed.version,
-      data: parsed.data,
-    },
+    item: { type: "plugin", kind, version, data: parsed.data },
   };
 
   let tree!: ReactTestRenderer;
@@ -231,6 +278,26 @@ async function renderNotice(
   };
 }
 
+async function renderNotice(
+  t: TestContext,
+  text: string,
+  locale: string,
+  phase: "streaming" | "complete" = "complete",
+  compact = false,
+) {
+  const { transformer, findRenderer } = mountClient(t);
+  assert.equal(transformer.query.itemType, "assistant_message");
+  const result = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform({
+    item: { type: "assistant_message", text },
+    phase,
+  });
+  assert.ok(result);
+  assert.equal(result.items.length, 1);
+  const transformed = result.items[0];
+  assert.equal(transformed.type, "plugin");
+  return renderPluginItem(t, transformed.kind, transformed.version, transformed.data, locale, { compact, findRenderer });
+}
+
 test("transformer leaves ordinary assistant messages untouched and handles streaming & complete notices", (t) => {
   const { transformer, findRenderer } = mountClient(t);
   assert.equal(transformer.query.itemType, "assistant_message");
@@ -243,12 +310,26 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
     "❌ [ACP] Compression FAILED: oversized summary",
     "[acp-status]\nCOMPRESSED — 12.0K | 3 blocks\n[/acp-status]",
     "[acp-status]\nUNCOMPRESSED — 39.3K | 62 msgs\nSorted by time\n\n  m00001 (972) text",
+    `Prefix text\n${SAMPLE_SIGNATURE_ERROR}`,
+    "⚠ INVALID_ARGUMENT (code 400): Some other Gemini error.",
+    `Prefix text\n${SAMPLE_ACTIVITY_SEARCH_BLOCKS}`,
+    `${SAMPLE_ACTIVITY_SEARCH_BLOCKS}Extra trailing reply`,
+    `${SAMPLE_ACTIVITY_EXPAND}Extra trailing reply`,
+    "📊 [ACP] acp_status result:\n[acp-status]\nCOMPRESSED — 1 blocks | 34.4K original → 1.2K summary",
   ]) {
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "complete" }), undefined);
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "streaming" }), undefined);
   }
 
-  for (const sample of [SAMPLE_WITH_MEDIA, SAMPLE_STATUS_UNCOMPRESSED]) {
+  for (const sample of [
+    SAMPLE_WITH_MEDIA,
+    SAMPLE_STATUS_UNCOMPRESSED,
+    SAMPLE_SIGNATURE_ERROR,
+    SAMPLE_ACTIVITY_BLOCKS,
+    SAMPLE_ACTIVITY_SEARCH_BLOCKS,
+    SAMPLE_ACTIVITY_SEARCH_ORIGINALS,
+    SAMPLE_ACTIVITY_EXPAND,
+  ]) {
     for (const phase of ["streaming", "complete"] as const) {
       const transformed = run({ item: { type: "assistant_message", text: sample }, phase });
       assert.ok(transformed);
@@ -471,4 +552,461 @@ test("acp_status renders filtered tool/percent and preserves custom tool names i
   await enCustom.pressButton(0);
   assert.match(enCustom.text(), /Sorted by age · Showing 1 \/ 1 · read_file is 15% of visible tokens/);
   assert.match(enCustom.text(), /m00020.*read_file.*4\.5K/);
+});
+
+test("compression notice stays collapsed for protected groups, renders concise counts/refs/anchor/truncation without user excerpts or cross-group sums", async (t) => {
+  const baseCompression = {
+    raw: SAMPLE_PLAIN, ranges: ["m00010–m00048"], blocks: 1, tokens: 12500,
+    foldedAt: "2026-04-01 10:05:00", mediaCounts: [] as number[], hasOtherWarnings: false,
+  };
+
+  // Legacy data without protectedGroups remains valid and renders cleanly
+  const legacy = await renderPluginItem(t, "compression-notice", 1, baseCompression, "zh-CN");
+  assert.equal(legacy.buttons()[0].props.accessibilityState.expanded, false);
+  assert.doesNotMatch(legacy.text(), /已保留/);
+
+  // Single group without anchor/laterCount (zh-CN + en singular)
+  const singleZh = await renderPluginItem(t, "compression-notice", 1, {
+    ...baseCompression, protectedGroups: [{ refs: ["m00012", "m00015"] }],
+  }, "zh-CN");
+  assert.equal(singleZh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.match(singleZh.text(), /已保留 2 条消息/);
+  assert.doesNotMatch(singleZh.text(), /m00012|m00015/);
+  await singleZh.pressButton(0);
+  assert.match(singleZh.text(), /已保留.*m00012.*m00015/);
+  assert.doesNotMatch(singleZh.text(), /锚点|截断/);
+
+  const singleEn = await renderPluginItem(t, "compression-notice", 1, {
+    ...baseCompression, protectedGroups: [{ refs: ["m00012"] }],
+  }, "en");
+  assert.match(singleEn.text(), /1 message kept/);
+
+  // End-to-end protected group with historical quote, anchorRef and laterCount (zh-CN + en)
+  const anchoredZh = await renderNotice(t, SAMPLE_PROTECTED_END_TO_END, "zh-CN");
+  assert.equal(anchoredZh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.match(anchoredZh.text(), /已保留 2 条消息（另有 3 条）/);
+  assert.doesNotMatch(anchoredZh.text(), /已保留 5 条|PRIVATE_USER_EXCERPT_DO_NOT_SHOW/);
+  await anchoredZh.pressButton(0);
+  assert.match(anchoredZh.text(), /m00012.*m00015.*锚点 m00010.*范围在边界处截断，另有 3 条后续消息未压缩/);
+  assert.doesNotMatch(anchoredZh.text(), /PRIVATE_USER_EXCERPT_DO_NOT_SHOW/);
+
+  const anchoredEn = await renderPluginItem(t, "compression-notice", 1, {
+    ...baseCompression, protectedGroups: [{ refs: ["m00012", "m00015"], anchorRef: "m00010", laterCount: 1 }],
+  }, "en");
+  assert.match(anchoredEn.text(), /2 messages kept \(\+1 later\)/);
+  await anchoredEn.pressButton(0);
+  assert.match(anchoredEn.text(), /Kept.*Anchor m00010.*Range truncated; 1 later message kept visible/);
+
+  // Multiple protected groups never blindly sum counts across groups
+  const multiData = {
+    ...baseCompression,
+    ranges: ["m00001–m00020", "m00021–m00050"], blocks: 2, tokens: 34000,
+    protectedGroups: [
+      { refs: ["m00012", "m00015"], anchorRef: "m00010", laterCount: 2 },
+      { refs: ["m00040", "m00041", "m00042"] },
+    ],
+  };
+  const multiZh = await renderPluginItem(t, "compression-notice", 1, multiData, "zh-CN");
+  assert.equal(multiZh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.match(multiZh.text(), /已保留 2 组消息/);
+  assert.doesNotMatch(multiZh.text(), /已保留 [57] 条/);
+  await multiZh.pressButton(0);
+  assert.match(multiZh.text(), /m00012.*m00015.*锚点 m00010.*另有 2 条.*m00040.*m00041.*m00042/);
+
+  const multiEn = await renderPluginItem(t, "compression-notice", 1, multiData, "en");
+  assert.match(multiEn.text(), /2 message groups kept/);
+  assert.doesNotMatch(multiEn.text(), /5 messages kept/);
+
+  // Compact mobile hides hint visually while keeping accessibilityLabel; unknown warnings still auto-expand
+  const compactProtected = await renderPluginItem(t, "compression-notice", 1, {
+    ...baseCompression, protectedGroups: [{ refs: ["m00012", "m00015"] }],
+  }, "zh-CN", { compact: true, platform: "ios", omitFontSize: true });
+  assert.doesNotMatch(compactProtected.text(), /已保留 2 条消息/);
+  assert.match(compactProtected.buttons()[0].props.accessibilityLabel, /已保留 2 条消息/);
+  await compactProtected.pressButton(0);
+  assert.match(compactProtected.text(), /m00012.*m00015/);
+
+  const withUnknown = await renderPluginItem(t, "compression-notice", 1, {
+    ...baseCompression, raw: SAMPLE_OTHER_WARNING, mediaCounts: [3], hasOtherWarnings: true,
+    protectedGroups: [{ refs: ["m00012", "m00015"] }],
+  }, "zh-CN");
+  assert.equal(withUnknown.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(withUnknown.buttons()[1].props.accessibilityState.expanded, true);
+  assert.match(withUnknown.text(), /含额外警告.*m00012/);
+});
+
+test("standalone Gemini 400 thought_signature error uses concise header, expands merged details by default, and keeps raw error collapsed until toggled", async (t) => {
+  const zh = await renderNotice(t, SAMPLE_SIGNATURE_ERROR, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 2);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[0].props.accessibilityLabel, "Gemini 400 错误 · default_api:read_file · 缺少思考签名");
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "查看原始错误");
+
+  const initialZh = zh.text();
+  assert.match(initialZh, /Gemini 400 错误 · 缺少思考签名/);
+  assert.match(initialZh, /工具default_api:read_file位置 2/);
+  assert.equal(initialZh.split("default_api:read_file").length - 1, 1);
+  assert.match(
+    initialZh,
+    /Gemini 拒绝了缺少思考签名的工具调用。若在压缩后反复出现，可在 \/bili 中关闭本会话的压缩，再重新加载会话。/,
+  );
+  assert.doesNotMatch(initialZh, /重新打开面板|aistudio\.google\.com/);
+  assert.equal(zh.tree.root.findAll((node: ReactTestInstance) => node.props.accessibilityRole === "alert").length, 1);
+
+  // Toggle raw error manually and collapse back
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "收起原始错误");
+  const rawNodes = zh.tree.root.findAll(
+    (node: ReactTestInstance) =>
+      String(node.type) === "Text"
+      && node.props.selectable === true
+      && String(node.props.children).includes("https://aistudio.google.com/docs/thought-signatures"),
+  );
+  assert.equal(rawNodes.length, 1);
+  await zh.pressButton(1);
+  assert.doesNotMatch(zh.text(), /aistudio\.google\.com/);
+
+  // Collapsing header keeps concise 400 error visible without masking it
+  await zh.pressButton(0);
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(zh.text(), "Gemini 400 错误 · 缺少思考签名");
+
+  // English locale and compact iOS layout without theme.fontSize
+  const en = await renderNotice(t, SAMPLE_SIGNATURE_ERROR, "en", "complete");
+  assert.equal(en.buttons()[0].props.accessibilityLabel, "Gemini 400 error · default_api:read_file · missing thought signature");
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Show original error");
+  assert.match(en.text(), /Gemini 400 error · missing thought signature/);
+  assert.match(en.text(), /Tooldefault_api:read_fileposition 2/);
+  assert.match(
+    en.text(),
+    /Gemini rejected a tool call missing a thought signature\. If this repeats after compression, turn off compression for this session in \/bili, then reload the session\./,
+  );
+  assert.doesNotMatch(en.text(), /reopen the panel|aistudio\.google\.com/i);
+
+  const compactIos = await renderPluginItem(t, "signature-notice", 1, {
+    raw: SAMPLE_SIGNATURE_ERROR, tool: "default_api:read_file", position: 2,
+  }, "zh-CN", { compact: true, platform: "ios", omitFontSize: true });
+  assert.equal(compactIos.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(compactIos.buttons()[1].props.accessibilityState.expanded, false);
+  assert.match(compactIos.text(), /Gemini 400 错误 · 缺少思考签名.*default_api:read_file.*位置 2/);
+});
+
+test("activity blocks notice summarizes compressed blocks, expands topic/nested/generation/age/count/surface/tiers, and toggles raw text", async (t) => {
+  const zh = await renderNotice(t, SAMPLE_ACTIVITY_BLOCKS, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  const collapsedZh = zh.text();
+  assert.match(collapsedZh, /已压缩 1 个块 · 34\.4K → 1\.2K/);
+  assert.doesNotMatch(collapsedZh, /sample title|b2|nested|\[acp-status\]/);
+
+  await zh.pressButton(0);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
+  const expandedZh = zh.text();
+  assert.match(expandedZh, /环境.*pack=default \| host=billion-context 0\.1\.219 \(9c4e7d4b\)/);
+  assert.match(expandedZh, /b2.*T1.*34\.4K → 1\.2K/);
+  assert.match(expandedZh, /主题 sample title/);
+  assert.match(expandedZh, /48 条消息 · 已保留 2 轮 · 新块 · 嵌套 b1/);
+  assert.doesNotMatch(expandedZh, /存活|代次|\[acp-status\]/);
+
+  assert.equal(zh.buttons().length, 2);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "查看原始通知");
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "收起原始通知");
+  const rawNodes = zh.tree.root.findAll(
+    (node: ReactTestInstance) =>
+      String(node.type) === "Text"
+      && node.props.selectable === true
+      && String(node.props.children).includes("[acp-status]"),
+  );
+  assert.equal(rawNodes.length, 1);
+  await zh.pressButton(1);
+  assert.doesNotMatch(zh.text(), /\[acp-status\]/);
+
+  const en = await renderNotice(t, SAMPLE_ACTIVITY_BLOCKS, "en");
+  assert.match(en.text(), /Compressed 1 block · 34\.4K → 1\.2K/);
+  await en.pressButton(0);
+  assert.match(en.text(), /Surface.*pack=default/);
+  assert.match(en.text(), /Topic sample title/);
+  assert.match(en.text(), /48 msgs · age 2 · young · nested b1/);
+  assert.doesNotMatch(en.text(), /\bgen\b/);
+
+  // Multi-block with tiers, partial rows, long topic, omitted age/generation, light theme and compact iOS
+  const longTopic = "Long synthetic topic covering module initialization, state persistence, and retry boundaries across sessions";
+  const multiBlocksRaw = [
+    "[acp-status]",
+    "COMPRESSED — 3 blocks | 98.0K original → 4.2K summary",
+    "Tier usage: T1: 60.0K (2 blocks) | T2: 38.0K (1 blocks)",
+    "",
+    "  b3 (T2)  60.0K→2.5K  90 msgs  age=5 old nested=[b1,b2]",
+    `    "${longTopic}"`,
+    "  b4 (T1)  38.0K→1.7K  1 msgs",
+    '    "compact topic"',
+    "",
+    "2 of 3 shown.",
+    "[/acp-status]",
+    "",
+  ].join("\n");
+  const multiBlocks = {
+    kind: "blocks" as const,
+    raw: multiBlocksRaw,
+    total: 3,
+    original: "98.0K",
+    summary: "4.2K",
+    tiers: "T1: 60.0K (2 blocks) | T2: 38.0K (1 blocks)",
+    rows: [
+      {
+        id: "b3", tier: "T2", original: "60.0K", summary: "2.5K",
+        count: 90, age: 5, generation: "old", nested: ["b1", "b2"], topic: longTopic,
+      },
+      {
+        id: "b4", tier: "T1", original: "38.0K", summary: "1.7K",
+        count: 1, age: 0, generation: "", nested: [], topic: "compact topic",
+      },
+    ],
+  };
+  const lightZh = await renderPluginItem(t, "activity-notice", 1, multiBlocks, "zh-CN", {
+    compact: true, platform: "ios", omitFontSize: true, light: true,
+  });
+  assert.match(lightZh.text(), /已压缩 3 个块 · 98\.0K → 4\.2K/);
+  await lightZh.pressButton(0);
+  assert.match(lightZh.text(), /已显示 2 \/ 3/);
+  assert.match(lightZh.text(), /层级T1 60\.0K（2 个块） · T2 38\.0K（1 个块）/);
+  assert.doesNotMatch(lightZh.text(), /\(2 blocks\)|\(1 blocks\)/);
+  assert.match(lightZh.text(), new RegExp(longTopic));
+  assert.match(lightZh.text(), /90 条消息 · 已保留 5 轮 · 旧块 · 嵌套 b1、b2/);
+  assert.match(lightZh.text(), /主题 compact topic1 条消息/);
+  assert.doesNotMatch(lightZh.text(), /已保留 0 轮|新块/);
+  await lightZh.pressButton(1);
+  assert.match(lightZh.text(), /Tier usage: T1: 60\.0K \(2 blocks\) \| T2: 38\.0K \(1 blocks\)/);
+
+  const multiEn = await renderPluginItem(t, "activity-notice", 1, multiBlocks, "en", { light: true });
+  assert.match(multiEn.text(), /Compressed 3 blocks · 98\.0K → 4\.2K/);
+  await multiEn.pressButton(0);
+  assert.match(multiEn.text(), /Showing 2 \/ 3/);
+  assert.match(multiEn.text(), /TiersT1 60\.0K \(2 blocks\) · T2 38\.0K \(1 block\)/);
+  assert.match(multiEn.text(), /90 msgs · age 5 · old · nested b1, b2/);
+  assert.match(multiEn.text(), /Topic compact topic1 msg/);
+  assert.doesNotMatch(multiEn.text(), /age 0|\bgen\b/);
+});
+
+test("activity search distinguishes block hits from folded originals, clips long queries on narrow screens, and toggles raw text", async (t) => {
+  const zhBlocks = await renderNotice(t, SAMPLE_ACTIVITY_SEARCH_BLOCKS, "zh-CN", "streaming");
+  assert.equal(zhBlocks.buttons().length, 1);
+  assert.equal(zhBlocks.buttons()[0].props.accessibilityState.expanded, false);
+  assert.match(zhBlocks.text(), /搜索「example」· 命中 2 个块/);
+  await zhBlocks.pressButton(0);
+  assert.match(zhBlocks.text(), /查询.*example.*命中.*命中 2 个摘要块/);
+  await zhBlocks.pressButton(1);
+  assert.match(zhBlocks.text(), /Found 2 block\(s\) for "example":/);
+
+  const zhOriginals = await renderNotice(t, SAMPLE_ACTIVITY_SEARCH_ORIGINALS, "zh-CN");
+  assert.match(zhOriginals.text(), /搜索「example」· 仅原文命中 2 条/);
+  assert.doesNotMatch(zhOriginals.text(), /命中 2 个块/);
+  await zhOriginals.pressButton(0);
+  assert.match(zhOriginals.text(), /未命中摘要块，折叠原文命中 2 条/);
+  await zhOriginals.pressButton(1);
+  assert.match(zhOriginals.text(), /folded original\(s\) match:/);
+
+  const enBlocks = await renderNotice(t, SAMPLE_ACTIVITY_SEARCH_BLOCKS, "en");
+  assert.match(enBlocks.text(), /Search “example” · 2 blocks/);
+  await enBlocks.pressButton(0);
+  assert.match(enBlocks.text(), /Matched 2 summary blocks/);
+
+  const enOriginals = await renderNotice(t, SAMPLE_ACTIVITY_SEARCH_ORIGINALS, "en");
+  assert.match(enOriginals.text(), /Search “example” · 2 folded originals/);
+  await enOriginals.pressButton(0);
+  assert.match(enOriginals.text(), /No summary blocks matched\. 2 folded originals matched\./);
+
+  // Long ASCII and wide CJK queries clip by weighted display width on compact narrow screens while preserving count, accessibilityLabel and expanded details
+  const longQuery = "packages/demo-app/src/features/context/compression/long_search_query_name.ts";
+  const compactLong = await renderPluginItem(t, "activity-notice", 1, {
+    kind: "search",
+    raw: `🔍 [ACP] Found 1 block(s) for "${longQuery}":\n`,
+    query: longQuery,
+    count: 1,
+    originals: false,
+  }, "zh-CN", { compact: true, platform: "ios", omitFontSize: true, light: true });
+  assert.equal(compactLong.text(), "搜索「packages/demo-app…」· 命中 1 个块");
+  assert.doesNotMatch(compactLong.text(), /long_search_query_name\.ts/);
+  assert.equal(compactLong.buttons()[0].props.accessibilityLabel, `搜索「${longQuery}」· 命中 1 个块`);
+  await compactLong.pressButton(0);
+  assert.match(compactLong.text(), new RegExp(longQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+  const cjkLongQuery = "模块搜索路径/".repeat(17);
+  const cjkOriginalsRaw = `🔍 [ACP] Found 0 summary block(s) for "${cjkLongQuery}" — but 11 folded original(s) match:\n`;
+  const compactZhOriginals = await renderNotice(t, cjkOriginalsRaw, "zh-CN", "complete", true);
+  assert.equal(compactZhOriginals.text(), "搜索「模块搜索路径/…」· 仅原文命中 11 条");
+  assert.equal(compactZhOriginals.buttons()[0].props.accessibilityLabel, `搜索「${cjkLongQuery}」· 仅原文命中 11 条`);
+  await compactZhOriginals.pressButton(0);
+  assert.ok(compactZhOriginals.text().includes(cjkLongQuery));
+
+  const compactEnOriginals = await renderNotice(t, cjkOriginalsRaw, "en", "complete", true);
+  assert.equal(compactEnOriginals.text(), "Search “模块搜索…” · 11 folded originals");
+  assert.equal(compactEnOriginals.buttons()[0].props.accessibilityLabel, `Search “${cjkLongQuery}” · 11 folded originals`);
+  await compactEnOriginals.pressButton(0);
+  assert.ok(compactEnOriginals.text().includes(cjkLongQuery));
+
+  const compactZhBlocksCjk = await renderNotice(
+    t,
+    `🔍 [ACP] Found 3 block(s) for "${cjkLongQuery}":\n`,
+    "zh-CN",
+    "complete",
+    true,
+  );
+  assert.equal(compactZhBlocksCjk.text(), "搜索「模块搜索路径/模块…」· 命中 3 个块");
+  assert.equal(compactZhBlocksCjk.buttons()[0].props.accessibilityLabel, `搜索「${cjkLongQuery}」· 命中 3 个块`);
+
+  // English singular for blocks and folded originals
+  const enSingleBlock = await renderPluginItem(t, "activity-notice", 1, {
+    kind: "search",
+    raw: '🔍 [ACP] Found 1 block(s) for "one":\n',
+    query: "one",
+    count: 1,
+    originals: false,
+  }, "en");
+  assert.match(enSingleBlock.text(), /Search “one” · 1 block$/);
+  await enSingleBlock.pressButton(0);
+  assert.match(enSingleBlock.text(), /Matched 1 summary block/);
+
+  const enSingleOrig = await renderPluginItem(t, "activity-notice", 1, {
+    kind: "search",
+    raw: '🔍 [ACP] Found 0 summary block(s) for "one" — but 1 folded original(s) match:\n',
+    query: "one",
+    count: 1,
+    originals: true,
+  }, "en");
+  assert.match(enSingleOrig.text(), /Search “one” · 1 folded original$/);
+  await enSingleOrig.pressButton(0);
+  assert.match(enSingleOrig.text(), /No summary blocks matched\. 1 folded original matched\./);
+});
+
+test("activity expand notice summarizes block id and count, handles full and ranged restores, and toggles raw text", async (t) => {
+  const zh = await renderNotice(t, SAMPLE_ACTIVITY_EXPAND, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(zh.text(), "展开块 b2 · 48 条内容");
+  await zh.pressButton(0);
+  assert.match(zh.text(), /压缩块b2内容48 条/);
+  assert.doesNotMatch(zh.text(), /完整内容/);
+  await zh.pressButton(1);
+  assert.match(zh.text(), /Block b2 content — 48 item\(s\)/);
+
+  const en = await renderNotice(t, SAMPLE_ACTIVITY_EXPAND, "en");
+  assert.equal(en.text(), "Expanded block b2 · 48 items");
+  await en.pressButton(0);
+  assert.match(en.text(), /Blockb2Content48 items/);
+  assert.doesNotMatch(en.text(), /full content/);
+
+  const fullExpand = await renderNotice(t, "📤 [ACP] Block b3 content — 1 item(s), full\n", "en");
+  assert.equal(fullExpand.text(), "Expanded block b3 · 1 item · full");
+  await fullExpand.pressButton(0);
+  assert.match(fullExpand.text(), /1 item · full content/);
+
+  const rangedRaw = "📤 [ACP] decompress b5 m00010–m00021: restored 12 item(s) — full content follows\n";
+  const desktopRanged = await renderNotice(t, rangedRaw, "zh-CN");
+  assert.equal(desktopRanged.text(), "展开块 b5 · 12 条内容 · m00010–m00021");
+  await desktopRanged.pressButton(0);
+  assert.match(desktopRanged.text(), /12 条 · 完整内容/);
+  assert.match(desktopRanged.text(), /范围m00010–m00021/);
+
+  const compactRanged = await renderPluginItem(t, "activity-notice", 1, {
+    kind: "expand",
+    raw: rangedRaw,
+    id: "b5",
+    count: 12,
+    full: true,
+    range: "m00010–m00021",
+  }, "en", { compact: true, platform: "ios", omitFontSize: true, light: true });
+  assert.doesNotMatch(compactRanged.text(), /m00010–m00021/);
+  assert.match(compactRanged.buttons()[0].props.accessibilityLabel, /m00010–m00021/);
+  await compactRanged.pressButton(0);
+  assert.match(compactRanged.text(), /12 items · full content/);
+  assert.match(compactRanged.text(), /Rangem00010–m00021/);
+});
+
+test("all four NoticeShell renderers align icon/text columns and row height with Paseo ExpandableBadge without shifting on toggle", async (t) => {
+  const flatten = (style: unknown): Record<string, number | string> => {
+    const resolved = typeof style === "function" ? style({ pressed: false }) : style;
+    const out: Record<string, number | string> = {};
+    const visit = (entry: unknown) => {
+      if (Array.isArray(entry)) {
+        for (const item of entry) visit(item);
+      } else if (entry && typeof entry === "object") {
+        Object.assign(out, entry);
+      }
+    };
+    visit(resolved);
+    return out;
+  };
+
+  const measure = (tree: ReactTestRenderer) => {
+    const containerNode = tree.root.find((node: ReactTestInstance) => String(node.type) === "View");
+    const container = flatten(containerNode.props.style);
+    const [headerNode, detailsNode] = containerNode.children as ReactTestInstance[];
+    const header = flatten(headerNode.props.style);
+    const [iconSlotNode, summaryNode, chevronSlotNode] = headerNode.children as ReactTestInstance[];
+    const iconSlot = flatten(iconSlotNode.props.style);
+    const [iconNudgeNode] = iconSlotNode.children as ReactTestInstance[];
+    const iconNudge = flatten(iconNudgeNode.props.style);
+    const [iconNode] = iconNudgeNode.children as ReactTestInstance[];
+    const summary = flatten(summaryNode.props.style);
+    const chevronSlot = flatten(chevronSlotNode.props.style);
+
+    const marginH = Number(container.marginHorizontal ?? 0);
+    const borderW = Number(container.borderWidth ?? 0);
+    const padH = Number(header.paddingHorizontal ?? 0);
+    const padV = Number(header.paddingVertical ?? 0);
+    const slotW = Number(iconSlot.width ?? 0);
+    const slotH = Number(iconSlot.height ?? 0);
+    const slotGap = Number(iconSlot.marginRight ?? 0) + Number(header.gap ?? 0);
+    const nudgeLeft = Number(iconNudge.marginLeft ?? 0);
+    const iconSize = Number(iconNode.props.size ?? 0);
+    const lineH = Number(summary.lineHeight ?? 0);
+
+    const iconSlotLeft = marginH + borderW + padH;
+    const iconCenter = iconSlotLeft + (slotW + nudgeLeft) / 2;
+    const textStart = iconSlotLeft + slotW + slotGap;
+    const rowHeight = borderW * 2 + padV * 2 + Math.max(slotH, lineH);
+    const details = detailsNode ? flatten(detailsNode.props.style) : undefined;
+    const detailsStart = details ? marginH + borderW + Number(details.paddingHorizontal ?? 0) : undefined;
+
+    return {
+      marginH, padH, iconSize, iconCenter, textStart, rowHeight, detailsStart,
+      chevronGap: Number(chevronSlot.marginLeft ?? 0),
+    };
+  };
+
+  for (const [sample, compact] of [
+    [SAMPLE_PLAIN, false],
+    [SAMPLE_PLAIN, true],
+    [SAMPLE_STATUS_UNCOMPRESSED, false],
+    [SAMPLE_SIGNATURE_ERROR, false],
+    [SAMPLE_SIGNATURE_ERROR, true],
+    [SAMPLE_ACTIVITY_BLOCKS, false],
+    [SAMPLE_ACTIVITY_BLOCKS, true],
+    [SAMPLE_ACTIVITY_SEARCH_BLOCKS, false],
+    [SAMPLE_ACTIVITY_SEARCH_ORIGINALS, true],
+    [SAMPLE_ACTIVITY_EXPAND, false],
+  ] as const) {
+    const view = await renderNotice(t, sample, "zh-CN", "complete", compact);
+    const before = measure(view.tree);
+    assert.equal(before.marginH, -13);
+    assert.equal(before.iconSize, 12);
+    assert.equal(before.iconCenter, 6.5);
+    assert.equal(before.textStart, 22);
+    assert.equal(before.rowHeight, 32);
+    assert.ok(before.padH >= 8);
+    assert.ok(before.chevronGap >= 4);
+    if (before.detailsStart !== undefined) assert.equal(before.detailsStart, 0);
+
+    await view.pressButton(0);
+    const after = measure(view.tree);
+    assert.equal(after.iconCenter, before.iconCenter);
+    assert.equal(after.textStart, before.textStart);
+    assert.equal(after.rowHeight, before.rowHeight);
+    if (after.detailsStart !== undefined) assert.equal(after.detailsStart, 0);
+  }
 });
