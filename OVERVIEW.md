@@ -1,6 +1,6 @@
 Billion Context routes interactive Paseo sessions through a local `bili` proxy for context compression. Type `/bili` to see context usage, compressed blocks and cache hits. History playback skips the proxy.
 
-Chat shows separate collapsible notices for compressed block lists, search results from summaries and original text, and block expansions. Compression notices identify which messages were kept. If Gemini reports a missing `thought_signature`, the notice suggests how to recover. Notices support English and Simplified Chinese and let you view the original text.
+Chat shows separate collapsible notices for compressed block lists, search results from summaries and original text, and block expansions. Compression notices identify which messages were kept. They also show which ranges were skipped because of invalid references, overlap with another range, or content that was already compressed. If Gemini reports a missing `thought_signature`, the notice suggests how to recover. Notices support English and Simplified Chinese and let you view the original text.
 
 The plugin starts one shared process on the daemon host by default. You can point it to an existing trusted HTTP proxy running `bili` on loopback instead.
 

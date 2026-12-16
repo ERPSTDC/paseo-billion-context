@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 const messageRef = z.string().regex(/^m\d{5,7}$/);
+const range = /^(?:m\d{5,7}|b[1-9]\d{0,6})–(?:m\d{5,7}|b[1-9]\d{0,6})$/;
+const skippedRange = z.discriminatedUnion("reason", [
+  z.object({ range: z.string().regex(range), reason: z.literal("dead"), refs: z.array(messageRef).min(1).max(2) }),
+  z.object({ range: z.string().regex(range), reason: z.enum(["overlap", "consumed"]) }),
+]);
 
 export const compressionSchema = z.object({
   raw: z.string(),
@@ -9,21 +14,43 @@ export const compressionSchema = z.object({
   tokens: z.int().nonnegative(),
   foldedAt: z.string(),
   mediaCounts: z.array(z.int().positive()),
+  skippedRanges: z.array(skippedRange).min(1).optional(),
   protectedGroups: z.array(z.object({
     refs: z.array(messageRef).min(1),
     anchorRef: messageRef.optional(),
     laterCount: z.int().positive().optional(),
   })).min(1).optional(),
   hasOtherWarnings: z.boolean(),
+}).refine(({ ranges, skippedRanges }) => {
+  if (!skippedRanges) return true;
+  const remaining = new Map<string, number>();
+  for (const requested of ranges) {
+    remaining.set(requested, (remaining.get(requested) ?? 0) + 1);
+  }
+  return skippedRanges.every((skip) => {
+    const count = remaining.get(skip.range);
+    if (!count) return false;
+    remaining.set(skip.range, count - 1);
+    if (skip.reason !== "dead") return true;
+    // bili checks the start and end in order, reporting only dead message refs.
+    const [start, end] = skip.range.split("–");
+    const [first, second] = skip.refs;
+    return second === undefined ? first === start || first === end : first === start && second === end;
+  });
 });
 
 export type CompressionNotice = z.infer<typeof compressionSchema>;
 
 const header = /^📦 \[ACP\] Compressed ([mb\d–, ]+) → ([1-9]\d{0,15}) block\(s\), ~(0|[1-9]\d{0,15}) tokens saved\./;
-const range = /^(?:m\d{5,7}|b[1-9]\d{0,6})–(?:m\d{5,7}|b[1-9]\d{0,6})$/;
 const timestamp = /\] folded at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/;
 
-// Both known warnings contain bili's own "; " separator.
+// Match entire known warnings before splitting on bili's own "; " separator.
+const skippedWarning = /^Skipped range \(([mb]\d{1,7})\.\.([mb]\d{1,7})\) — /;
+const deadDetail = /^its refs (m\d{5,7}(?:, m\d{5,7})?) are DEAD \(the client rewrote or dropped those messages\); this range can never compress, do not retry it\./;
+const skipDetails = [
+  ["overlap", "overlaps an earlier range in the batch; the earlier range takes precedence. Keep ranges disjoint."],
+  ["consumed", "already compressed (messages consumed by existing block(s)); nothing to compress."],
+] as const;
 const mediaDetail = "message(s) carrying unrecoverable media (no stored bytes and no re-access handle in the message) "
   + "from compression range — folding would destroy them permanently (billion-context#1188/#2609). "
   + "Ref-based media (remote URL / file id) folds normally since #5620 with its handle recorded in the summary; "
@@ -34,6 +61,21 @@ const protectedWarning = /^Excluded (\S+) protected message\(s\) (m\d{5,7}(?:, m
 const anchor = /^ Last-user anchor \(historical quote, NOT a new user message\): (m\d{5,7}) ".{0,40}?"\.(?=; | Range truncated at that boundary — |\] folded at |$)/;
 const truncated = /^ Range truncated at that boundary — ([1-9]\d{0,15}) later message\(s\) \(including replies to the protected message\) stay visible too, so no summary can land above the question it answers \(#3953\)\./;
 const unsafeWarning = /[\[\]]|\b(?:errors?|fail(?:ed|ures?)?)\b|失败|❌/i;
+
+function parseSkippedWarning(text: string) {
+  const prefix = skippedWarning.exec(text);
+  if (!prefix) return;
+  const range = `${prefix[1]}–${prefix[2]}`;
+  const detail = text.slice(prefix[0].length);
+  const dead = deadDetail.exec(detail);
+  if (dead) {
+    const skip = { range, reason: "dead", refs: dead[1].split(", ") } as const;
+    return { skip, rest: detail.slice(dead[0].length) };
+  }
+  for (const [reason, warning] of skipDetails) {
+    if (detail.startsWith(warning)) return { skip: { range, reason }, rest: detail.slice(warning.length) };
+  }
+}
 
 export function parseCompression(text: string): CompressionNotice | undefined {
   const line = text.trim().replace(/^---[ \t]*\r?\n/, "").trimStart();
@@ -56,13 +98,18 @@ export function parseCompression(text: string): CompressionNotice | undefined {
   if (/[\r\n\u2028\u2029]/.test(body)) return;
 
   const mediaCounts: number[] = [];
+  const skippedRanges: NonNullable<CompressionNotice["skippedRanges"]> = [];
   const protectedGroups: NonNullable<CompressionNotice["protectedGroups"]> = [];
   let hasOtherWarnings = false;
   let rest = body.slice(1);
   while (rest) {
+    const skipped = parseSkippedWarning(rest);
     const protection = protectedWarning.exec(rest);
     const excluded = /^Excluded (\S+) /.exec(rest);
-    if (protection) {
+    if (skipped) {
+      skippedRanges.push(skipped.skip);
+      rest = skipped.rest;
+    } else if (protection) {
       const refs = protection[2].split(", ");
       if (protection[1] !== String(refs.length)) return;
       rest = rest.slice(protection[0].length);
@@ -96,6 +143,7 @@ export function parseCompression(text: string): CompressionNotice | undefined {
   return compressionSchema.safeParse({
     raw: text, ranges, blocks: Number(match[2]), tokens: Number(match[3]),
     foldedAt, mediaCounts, hasOtherWarnings,
+    ...(skippedRanges.length > 0 && { skippedRanges }),
     ...(protectedGroups.length > 0 && { protectedGroups }),
   }).data;
 }

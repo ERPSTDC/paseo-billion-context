@@ -156,6 +156,7 @@ export function NoticeShell({
         accessibilityRole="button"
         accessibilityLabel={headerLabel}
         accessibilityState={{ expanded }}
+        aria-expanded={expanded}
         onPress={() => setExpanded((open) => !open)}
         style={({ pressed }) => [styles.header, pressed && styles.pressed]}
       >
@@ -196,6 +197,7 @@ export function NoticeShell({
               accessibilityRole="button"
               accessibilityLabel={rawToggleLabel}
               accessibilityState={{ expanded: showRaw }}
+              aria-expanded={showRaw}
               onPress={() => setShowRaw((open) => !open)}
               style={({ pressed }) => [styles.rawToggle, pressed && styles.pressed]}
             >
@@ -227,6 +229,51 @@ export function NoticeShell({
   );
 }
 
+type CompressionSkippedRange = NonNullable<CompressionNotice["skippedRanges"]>[number];
+type CompressionSkippedReason = CompressionSkippedRange["reason"];
+
+const skippedReasonKeys = {
+  dead: "noticeSkippedReasonDead",
+  overlap: "noticeSkippedReasonOverlap",
+  consumed: "noticeSkippedReasonConsumed",
+} as const satisfies Record<CompressionSkippedReason, string>;
+
+function subtractSkippedRanges(
+  ranges: readonly string[],
+  skippedRanges: readonly CompressionSkippedRange[],
+): string[] {
+  if (skippedRanges.length === 0) return [...ranges];
+  const skippedCounts = new Map<string, number>();
+  for (const entry of skippedRanges) {
+    skippedCounts.set(entry.range, (skippedCounts.get(entry.range) ?? 0) + 1);
+  }
+  const remaining: string[] = [];
+  for (const range of ranges) {
+    const count = skippedCounts.get(range) ?? 0;
+    if (count > 0) {
+      skippedCounts.set(range, count - 1);
+    } else {
+      remaining.push(range);
+    }
+  }
+  return remaining;
+}
+
+function groupSkippedRanges(entries: readonly CompressionSkippedRange[]) {
+  const groups: Array<{ reason: CompressionSkippedReason; entries: CompressionSkippedRange[] }> = [];
+  const byReason = new Map<CompressionSkippedReason, CompressionSkippedRange[]>();
+  for (const entry of entries) {
+    let bucket = byReason.get(entry.reason);
+    if (!bucket) {
+      bucket = [];
+      byReason.set(entry.reason, bucket);
+      groups.push({ reason: entry.reason, entries: bucket });
+    }
+    bucket.push(entry);
+  }
+  return groups;
+}
+
 export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineItemProps<CompressionNotice>) {
   const { data } = item;
   const { t, locale } = useTranslation(messages);
@@ -236,14 +283,30 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
   const formatNumber = (n: number) => n.toLocaleString(locale);
   const listSeparator = locale.startsWith("zh") ? "、" : ", ";
 
+  const skippedRanges = data.skippedRanges ?? [];
+  const hasSkipped = skippedRanges.length > 0;
+  const isCompactSkipped = Boolean(layout?.compact && hasSkipped);
+  const remainingRanges = subtractSkippedRanges(data.ranges, skippedRanges);
+  const skippedGroups = groupSkippedRanges(skippedRanges);
   const protectedGroups: NonNullable<CompressionNotice["protectedGroups"]> = (data.protectedGroups ?? []).filter(
     (g) => g.refs.length > 0 || Boolean(g.anchorRef) || Boolean(g.laterCount),
   );
-  const summary = t("noticeSummary", {
+  const compactSummary = t("noticeSummaryCompact", {
     count: data.blocks,
     blocks: formatNumber(data.blocks),
+  });
+  const savedSummary = t("noticeTokensSavedSummary", {
+    count: data.tokens,
     tokens: formatNumber(data.tokens),
   });
+  const fullSummary = `${compactSummary} · ${savedSummary}`;
+  const summary = isCompactSkipped ? compactSummary : fullSummary;
+  const skippedHint = hasSkipped
+    ? t("noticeSkippedShort", {
+      count: skippedRanges.length,
+      countLabel: formatNumber(skippedRanges.length),
+    })
+    : "";
   const mediaHint = data.mediaCounts.length > 0 ? t("noticeMediaShort") : "";
   const [firstProtected] = protectedGroups;
   const protectedHint = !firstProtected
@@ -258,9 +321,9 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
         count: protectedGroups.length,
         groups: formatNumber(protectedGroups.length),
       });
-  const optionalHint = [mediaHint, protectedHint].filter(Boolean).join(" · ");
+  const optionalHint = [skippedHint, mediaHint, protectedHint].filter(Boolean).join(" · ");
   const extraWarningHint = data.hasOtherWarnings ? t("noticeExtraWarnings") : "";
-  const headerLabel = [summary, mediaHint, protectedHint, extraWarningHint].filter(Boolean).join(" · ");
+  const headerLabel = [fullSummary, skippedHint, mediaHint, protectedHint, extraWarningHint].filter(Boolean).join(" · ");
 
   return (
     <NoticeShell
@@ -268,7 +331,7 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
       layout={layout}
       icon={data.hasOtherWarnings ? "AlertTriangle" : "Layers"}
       summary={summary}
-      hint={layout?.compact ? "" : optionalHint}
+      hint={layout?.compact ? skippedHint : optionalHint}
       warningText={extraWarningHint}
       headerLabel={headerLabel}
       raw={data.raw}
@@ -288,26 +351,98 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
 
         return (
           <>
-            <View style={styles.metaRow}>
-              <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
-                {t("noticeRanges")}
-              </Text>
-              <View style={styles.rangeList}>
-                {data.ranges.map((range, index) => (
-                  <Text
-                    key={`${range}-${index}`}
-                    selectable
-                    numberOfLines={1}
-                    style={[
-                      styles.rangeItem,
-                      { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground },
-                    ]}
-                  >
-                    {range}
-                  </Text>
-                ))}
+            {isCompactSkipped && (
+              <View style={styles.metaRow}>
+                <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+                  {t("noticeTokensSavedLabel")}
+                </Text>
+                <Text
+                  selectable
+                  style={[styles.metaValue, { fontSize: smallSize, color: colors.foreground }]}
+                >
+                  {t("noticeTokensSavedValue", {
+                    count: data.tokens,
+                    tokens: formatNumber(data.tokens),
+                  })}
+                </Text>
               </View>
-            </View>
+            )}
+
+            {remainingRanges.length > 0 && (
+              <View style={styles.metaRow}>
+                <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+                  {t(hasSkipped ? "noticeRemainingRanges" : "noticeRanges")}
+                </Text>
+                <View style={styles.rangeList}>
+                  {remainingRanges.map((range, index) => (
+                    <Text
+                      key={`${range}-${index}`}
+                      selectable
+                      numberOfLines={1}
+                      style={[
+                        styles.rangeItem,
+                        { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground },
+                      ]}
+                    >
+                      {range}
+                    </Text>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {skippedGroups.length > 0 && (
+              <View style={styles.metaRow}>
+                <Text style={[styles.metaLabel, { fontSize: smallSize, color: colors.foregroundMuted }]}>
+                  {t("noticeSkipped")}
+                </Text>
+                <View style={styles.skippedGroupList}>
+                  {skippedGroups.map((group) => (
+                    <View
+                      key={group.reason}
+                      style={[
+                        styles.skippedGroup,
+                        skippedGroups.length > 1 && [styles.protectedGroupStacked, { borderLeftColor: colors.border }],
+                      ]}
+                    >
+                      {group.entries.map((entry, entryIndex) => (
+                        <View key={`${entry.range}-${entryIndex}`} style={styles.skippedEntry}>
+                          <Text
+                            selectable
+                            numberOfLines={1}
+                            style={[
+                              styles.rangeItem,
+                              { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground },
+                            ]}
+                          >
+                            {entry.range}
+                          </Text>
+                          {entry.reason === "dead" && entry.refs.length > 0 && (
+                            <Text style={[styles.note, { fontSize: smallSize, lineHeight: Math.round(smallSize * 1.4), color: colors.foregroundMuted }]}>
+                              {t("noticeSkippedDeadRefs", { count: entry.refs.length })}{" "}
+                              <Text
+                                selectable
+                                style={[styles.rangeItem, { fontFamily: monoFont, fontSize: smallSize, color: colors.foreground }]}
+                              >
+                                {entry.refs.join(listSeparator)}
+                              </Text>
+                            </Text>
+                          )}
+                        </View>
+                      ))}
+                      <Text
+                        style={[
+                          styles.note,
+                          { fontSize: smallSize, lineHeight: Math.round(smallSize * 1.4), color: colors.foregroundMuted },
+                        ]}
+                      >
+                        {t(skippedReasonKeys[group.reason])}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
 
             {!!data.foldedAt && (
               <View style={styles.metaRow}>
@@ -697,6 +832,21 @@ const styles = StyleSheet.create({
   protectedGroupStacked: {
     borderLeftWidth: 2,
     paddingLeft: 6,
+  },
+  skippedGroupList: {
+    flex: 1,
+    minWidth: 0,
+    gap: 6,
+  },
+  skippedGroup: {
+    gap: 3,
+  },
+  skippedEntry: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    columnGap: 8,
+    rowGap: 2,
   },
   note: {
     flexShrink: 1,

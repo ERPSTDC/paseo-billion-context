@@ -5,6 +5,14 @@ import { compressionSchema, parseCompression, type CompressionNotice } from "../
 const time = "2000-02-29 01:02:03";
 const stamp = `] folded at ${time}`;
 const success = "📦 [ACP] Compressed m00001–m00009 → 1 block(s), ~250 tokens saved.";
+const batch = "📦 [ACP] Compressed m00001–m00009, m00010–m00019, m00020–m00029 → 1 block(s), ~12345 tokens saved.";
+const dead = (range: string, refs: string) =>
+  `Skipped range (${range}) — its refs ${refs} are DEAD (the client rewrote or dropped those messages); `
+  + "this range can never compress, do not retry it.";
+const overlap = "Skipped range (m00010..m00019) — overlaps an earlier range in the batch; "
+  + "the earlier range takes precedence. Keep ranges disjoint.";
+const consumed = "Skipped range (m00020..m00029) — already compressed (messages consumed by existing block(s)); "
+  + "nothing to compress.";
 const media = (count: number | string) =>
   `Excluded ${count} message(s) carrying unrecoverable media (no stored bytes and no re-access handle in the message) `
   + "from compression range — folding would destroy them permanently (billion-context#1188/#2609). "
@@ -49,8 +57,103 @@ test("keeps the original text for unknown warnings, including mixed media report
   const notice = parseCompression(raw);
   assert.equal(notice?.raw, raw);
   assert.equal(notice?.hasOtherWarnings, true);
+  assert.equal(notice?.skippedRanges, undefined);
   assert.deepEqual(notice?.mediaCounts, [7, 2]);
   assert.equal(parseCompression(`${success} New warning.${stamp}`)?.hasOtherWarnings, true);
+});
+
+test("keeps all requested ranges and the actual savings with two dead ranges and a protected anchor", () => {
+  const one = protection.replace("2 protected", "1 protected").replace("m00012, m00015", "m00025");
+  const warnings = [
+    dead("m00001..m00009", "m00009"), dead("m00010..m00019", "m00010"),
+    one + anchor("synthetic sample").replace("m00006", "m00025"),
+  ];
+  const raw = `\n---\n${batch} ${warnings.join("; ")}${stamp}\n`;
+  const expected: CompressionNotice = {
+    raw, ranges: ["m00001–m00009", "m00010–m00019", "m00020–m00029"], blocks: 1, tokens: 12345,
+    foldedAt: time, mediaCounts: [], hasOtherWarnings: false,
+    skippedRanges: [
+      { range: "m00001–m00009", reason: "dead", refs: ["m00009"] },
+      { range: "m00010–m00019", reason: "dead", refs: ["m00010"] },
+    ],
+    protectedGroups: [{ refs: ["m00025"], anchorRef: "m00025" }],
+  };
+  assert.deepEqual(parseCompression(raw), expected);
+  assert.deepEqual(compressionSchema.parse(expected), expected);
+});
+
+test("records both dead endpoints and preserves skip order across internal semicolons", () => {
+  const both = dead("m00001..m00009", "m00001, m00009");
+  for (const suffix of [stamp, ""]) {
+    const parsed = parseCompression(`${batch} ${consumed}; ${media(2)}; ${both}${suffix}`);
+    assert.equal(parsed?.hasOtherWarnings, false);
+    assert.deepEqual(parsed?.mediaCounts, [2]);
+    assert.deepEqual(parsed?.skippedRanges, [
+      { range: "m00020–m00029", reason: "consumed" },
+      { range: "m00001–m00009", reason: "dead", refs: ["m00001", "m00009"] },
+    ]);
+    const overlapping = batch.replace("m00001–m00009", "m00001–m00012");
+    const other = parseCompression(`${overlapping} ${overlap}; ${consumed}${suffix}`);
+    assert.equal(other?.hasOtherWarnings, false);
+    assert.deepEqual(other?.skippedRanges, [
+      { range: "m00010–m00019", reason: "overlap" },
+      { range: "m00020–m00029", reason: "consumed" },
+    ]);
+  }
+});
+
+test("allows one skip per occurrence of a repeated range in the header", () => {
+  const repeated = batch.replace("m00010–m00019", "m00020–m00029");
+  const skip = { range: "m00020–m00029", reason: "consumed" };
+  for (const warnings of [[consumed], [consumed, consumed]]) {
+    const raw = `${repeated} ${warnings.join("; ")}${stamp}`;
+    const parsed = parseCompression(raw);
+    assert.deepEqual(parsed?.ranges, ["m00001–m00009", skip.range, skip.range]);
+    assert.deepEqual(parsed?.skippedRanges, warnings.map(() => skip));
+    assert.equal(parsed?.hasOtherWarnings, false);
+    assert.equal(parsed?.raw, raw);
+  }
+  assert.equal(parseCompression(`${repeated} ${consumed}; ${consumed}; ${consumed}${stamp}`), undefined);
+});
+
+test("rejects excess skips for one range even when other ranges remain or the reason changes", () => {
+  const otherReason = dead("m00020..m00029", "m00029");
+  for (const second of [consumed, otherReason]) {
+    assert.equal(parseCompression(`${batch} ${consumed}; ${second}${stamp}`), undefined);
+  }
+});
+
+test("preserves unknown and dynamic skip details alongside known warnings", () => {
+  const known = dead("m00001..m00009", "m00009");
+  for (const warning of [
+    "Skipped range (m00020..m00029) — new reason.",
+    "Skipped range (m00020..m00029) — already compressed: reason one; reason two; nothing to compress.",
+    consumed.slice(0, -1), overlap.replace("Keep ranges disjoint.", "Keep ranges separate."),
+    dead("m00010..m00019", "m00010, m00019, m00010"), dead("m00010..m00019", "b1"),
+  ]) {
+    const raw = `${batch} ${known}; ${warning}; ${media(1)}${stamp}`;
+    const parsed = parseCompression(raw);
+    assert.equal(parsed?.raw, raw);
+    assert.equal(parsed?.hasOtherWarnings, true);
+    assert.deepEqual(parsed?.skippedRanges, [{ range: "m00001–m00009", reason: "dead", refs: ["m00009"] }]);
+    assert.deepEqual(parsed?.mediaCounts, [1]);
+    assert.equal(parseCompression(`${batch} ${known}; ${warning}`), undefined);
+  }
+});
+
+test("rejects forged ranges, invalid dead endpoints and extra content after a complete skip", () => {
+  for (const warning of [
+    dead("m00001..m00008", "m00008"), dead("m00001..m00009", "m00005"),
+    dead("m00001..m00009", "m00001, m00001"), dead("m00001..m00009", "m00009, m00001"),
+    overlap.replace("m00010", "m00011"), consumed.replace("m00029", "m00030"),
+    overlap + " ordinary text.", consumed + "; Errors: partial", consumed + "; ❌ failed",
+    consumed + "; ", consumed + "\nChat", consumed + stamp + " trailing",
+  ]) assert.equal(parseCompression(`${batch} ${warning}${stamp}`), undefined, warning);
+  for (const warning of [dead("m00001..m00009", "m00009"), overlap, consumed]) {
+    assert.equal(parseCompression(`${batch} ${warning.slice(0, -1)}`), undefined);
+    assert.equal(parseCompression(`${batch} ${warning}${stamp} Chat`), undefined);
+  }
+  assert.equal(compressionSchema.safeParse({ ...parseCompression(batch), skippedRanges: [] }).success, false);
 });
 
 test("records protected refs and the historical anchor without exposing its excerpt outside raw", () => {

@@ -106,6 +106,32 @@ const SAMPLE_PROTECTED_END_TO_END =
   + "Range truncated at that boundary — 3 later message(s) (including replies to the protected message) "
   + "stay visible too, so no summary can land above the question it answers (#3953).] folded at 2026-04-01 10:05:00\n";
 
+const SAMPLE_SKIPPED_DEAD_PROTECTED =
+  "\n📦 [ACP] Compressed m00001–m00009, m00010–m00019, m00020–m00029 → 1 block(s), ~12345 tokens saved. "
+  + "Skipped range (m00001..m00009) — its refs m00009 are DEAD (the client rewrote or dropped those messages); "
+  + "this range can never compress, do not retry it.; "
+  + "Skipped range (m00010..m00019) — its refs m00010, m00019 are DEAD (the client rewrote or dropped those messages); "
+  + "this range can never compress, do not retry it.; "
+  + "Excluded 1 protected message(s) m00028 from compression range (recent/last-user zone) — "
+  + "they stay visible outside the new block; do not target them in another compress call. "
+  + 'Last-user anchor (historical quote, NOT a new user message): m00025 "SYNTHETIC_ANCHOR_EXCERPT_DO_NOT_SHOW".] '
+  + "folded at 2026-04-01 10:15:00\n";
+
+const SAMPLE_SKIPPED_MIXED_REASONS =
+  "\n📦 [ACP] Compressed m00001–m00009, m00001–m00009, m00010–m00019, m00020–m00029, m00030–m00039 → 2 block(s), ~24000 tokens saved. "
+  + "Skipped range (m00010..m00019) — its refs m00010 are DEAD (the client rewrote or dropped those messages); "
+  + "this range can never compress, do not retry it.; "
+  + "Skipped range (m00001..m00009) — overlaps an earlier range in the batch; the earlier range takes precedence. Keep ranges disjoint.; "
+  + "Skipped range (m00020..m00029) — already compressed (messages consumed by existing block(s)); nothing to compress.] "
+  + "folded at 2026-04-01 10:20:00\n";
+
+const SAMPLE_SKIPPED_WITH_UNKNOWN =
+  "\n📦 [ACP] Compressed m00001–m00009, m00010–m00019 → 1 block(s), ~6400 tokens saved. "
+  + "Skipped range (m00001..m00009) — its refs m00009 are DEAD (the client rewrote or dropped those messages); "
+  + "this range can never compress, do not retry it.; "
+  + MEDIA_WARNING(2)
+  + "; Custom synthetic notice m00010–m00019 kept for budget review.] folded at 2026-04-01 10:30:00\n";
+
 const SAMPLE_ACTIVITY_BLOCKS = [
   "",
   "",
@@ -635,6 +661,198 @@ test("compression notice stays collapsed for protected groups, renders concise c
   assert.match(withUnknown.text(), /含额外警告.*m00012/);
 });
 
+test("compression notice stays collapsed for known skipped ranges, separates remaining ranges, deduplicates shared reasons, and toggles raw text", async (t) => {
+  // End-to-end zh-CN: 2 dead skipped ranges + protected ref + historical anchor
+  const zh = await renderNotice(t, SAMPLE_SKIPPED_DEAD_PROTECTED, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[0].props["aria-expanded"], false);
+  assert.equal(zh.text(), "已压缩 1 块 · 约省 12,345 个 token · 已跳过 2 段 · 已保留 1 条消息");
+  assert.equal(
+    zh.buttons()[0].props.accessibilityLabel,
+    "已压缩 1 块 · 约省 12,345 个 token · 已跳过 2 段 · 已保留 1 条消息",
+  );
+  assert.doesNotMatch(zh.text(), /含额外警告|m00001–m00009|SYNTHETIC_ANCHOR_EXCERPT_DO_NOT_SHOW|DEAD/);
+  assert.equal(zh.tree.root.findAll((node: ReactTestInstance) => node.props.accessibilityRole === "alert").length, 0);
+
+  await zh.pressButton(0);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[0].props["aria-expanded"], true);
+  const zhExpanded = zh.text();
+  assert.match(zhExpanded, /其余范围m00020–m00029已跳过/);
+  assert.match(zhExpanded, /已跳过m00001–m00009失效引用 m00009m00010–m00019失效引用 m00010、m00019/);
+  const selectableRanges = zh.tree.root.findAll(
+    (node: ReactTestInstance) => String(node.type) === "Text" && node.props.selectable === true && /^m\d+–m\d+$/.test(String(node.props.children)),
+  );
+  assert.deepEqual(
+    selectableRanges.map((node) => node.props.children),
+    ["m00020–m00029", "m00001–m00009", "m00010–m00019"],
+  );
+  const deadReasonZh = "消息已被改写或移除，引用失效，无需重试。";
+  assert.equal(zhExpanded.split(deadReasonZh).length - 1, 1);
+  assert.match(zhExpanded, /时间2026-04-01 10:15:00/);
+  assert.match(zhExpanded, /已保留m00028锚点 m00025/);
+  assert.doesNotMatch(zhExpanded, /SYNTHETIC_ANCHOR_EXCERPT_DO_NOT_SHOW|DEAD/);
+
+  // Toggle original notice open and closed
+  assert.equal(zh.buttons().length, 2);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "查看原始通知");
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[1].props["aria-expanded"], false);
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "收起原始通知");
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[1].props["aria-expanded"], true);
+  assert.match(zh.text(), /its refs m00009 are DEAD.*SYNTHETIC_ANCHOR_EXCERPT_DO_NOT_SHOW/);
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[1].props["aria-expanded"], false);
+  assert.doesNotMatch(zh.text(), /are DEAD|SYNTHETIC_ANCHOR_EXCERPT_DO_NOT_SHOW/);
+
+  // End-to-end en: singular/plural refs and ranges
+  const en = await renderNotice(t, SAMPLE_SKIPPED_DEAD_PROTECTED, "en");
+  assert.equal(en.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(en.text(), "Compressed 1 block · ~12,345 tokens saved · 2 ranges skipped · 1 message kept");
+  assert.equal(
+    en.buttons()[0].props.accessibilityLabel,
+    "Compressed 1 block · ~12,345 tokens saved · 2 ranges skipped · 1 message kept",
+  );
+  await en.pressButton(0);
+  const enExpanded = en.text();
+  assert.match(enExpanded, /Remaining rangesm00020–m00029/);
+  assert.match(enExpanded, /Skippedm00001–m00009invalid reference m00009m00010–m00019invalid references m00010, m00019/);
+  const deadReasonEn = "The client changed or removed these messages. Retrying won’t restore the references.";
+  assert.equal(enExpanded.split(deadReasonEn).length - 1, 1);
+  assert.match(enExpanded, /Folded at2026-04-01 10:15:00/);
+  assert.match(enExpanded, /Keptm00028Anchor m00025/);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Show original notice");
+  await en.pressButton(1);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Hide original notice");
+  assert.match(en.text(), /its refs m00010, m00019 are DEAD/);
+
+  // Singular skipped range & singular token count in en & zh-CN
+  const singleSkippedData = {
+    raw: SAMPLE_PLAIN,
+    ranges: ["m00001–m00009", "m00010–m00048"],
+    blocks: 1,
+    tokens: 1,
+    foldedAt: "2026-04-01 10:05:00",
+    mediaCounts: [] as number[],
+    skippedRanges: [{ range: "m00001–m00009", reason: "dead" as const, refs: ["m00001"] }],
+    hasOtherWarnings: false,
+  };
+  const singleEn = await renderPluginItem(t, "compression-notice", 1, singleSkippedData, "en");
+  assert.equal(singleEn.text(), "Compressed 1 block · ~1 token saved · 1 range skipped");
+  assert.equal(
+    singleEn.buttons()[0].props.accessibilityLabel,
+    "Compressed 1 block · ~1 token saved · 1 range skipped",
+  );
+  const singleZh = await renderPluginItem(t, "compression-notice", 1, singleSkippedData, "zh-CN");
+  assert.equal(singleZh.text(), "已压缩 1 块 · 约省 1 个 token · 已跳过 1 段");
+});
+
+test("compression notice distinguishes dead/overlap/consumed reasons, deducts duplicate ranges by occurrence count, handles compact mode and mixed unknown warnings", async (t) => {
+  // Duplicate range m00001–m00009 appears twice in header and once as overlap -> one occurrence remains
+  const mixedZh = await renderNotice(t, SAMPLE_SKIPPED_MIXED_REASONS, "zh-CN");
+  assert.equal(mixedZh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(mixedZh.text(), "已压缩 2 块 · 约省 24,000 个 token · 已跳过 3 段");
+  await mixedZh.pressButton(0);
+  const mixedZhText = mixedZh.text();
+  assert.match(mixedZhText, /其余范围m00001–m00009m00030–m00039/);
+  assert.match(mixedZhText, /m00010–m00019失效引用 m00010消息已被改写或移除，引用失效，无需重试。/);
+  assert.match(mixedZhText, /m00001–m00009与前面的范围重叠，已优先处理前面的范围。/);
+  assert.match(mixedZhText, /m00020–m00029已被现有压缩块包含，无需重复压缩。/);
+
+  const mixedEn = await renderNotice(t, SAMPLE_SKIPPED_MIXED_REASONS, "en");
+  assert.equal(mixedEn.text(), "Compressed 2 blocks · ~24,000 tokens saved · 3 ranges skipped");
+  await mixedEn.pressButton(0);
+  const mixedEnText = mixedEn.text();
+  assert.match(mixedEnText, /Remaining rangesm00001–m00009m00030–m00039/);
+  assert.match(mixedEnText, /m00010–m00019invalid reference m00010The client changed or removed these messages\. Retrying won’t restore the references\./);
+  assert.match(mixedEnText, /m00001–m00009An earlier range took priority because the ranges overlap\./);
+  assert.match(mixedEnText, /m00020–m00029An existing block already covers this content\./);
+
+  // When all header ranges are accounted for by skippedRanges, omit empty remaining-ranges row
+  const allSkippedZh = await renderPluginItem(t, "compression-notice", 1, {
+    raw: SAMPLE_PLAIN,
+    ranges: ["m00001–m00009"],
+    blocks: 1,
+    tokens: 0,
+    foldedAt: "",
+    mediaCounts: [] as number[],
+    skippedRanges: [{ range: "m00001–m00009", reason: "consumed" as const }],
+    hasOtherWarnings: false,
+  }, "zh-CN", { compact: true });
+  await allSkippedZh.pressButton(0);
+  assert.doesNotMatch(allSkippedZh.text(), /其余范围/);
+  assert.match(allSkippedZh.text(), /节省约 0 个 token/);
+  assert.match(allSkippedZh.text(), /已跳过m00001–m00009已被现有压缩块包含，无需重复压缩。/);
+
+  // Compact narrow screen abbreviates header to blocks + skipped while keeping token savings in accessibilityLabel and expanded details
+  const compactZh = await renderNotice(t, SAMPLE_SKIPPED_DEAD_PROTECTED, "zh-CN", "complete", true);
+  assert.equal(compactZh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(compactZh.text(), "已压缩 1 块 · 已跳过 2 段");
+  assert.doesNotMatch(compactZh.text(), /12,345|已保留 1 条消息/);
+  assert.equal(
+    compactZh.buttons()[0].props.accessibilityLabel,
+    "已压缩 1 块 · 约省 12,345 个 token · 已跳过 2 段 · 已保留 1 条消息",
+  );
+  await compactZh.pressButton(0);
+  assert.match(compactZh.text(), /节省约 12,345 个 token/);
+  assert.match(compactZh.text(), /其余范围m00020–m00029/);
+  assert.match(compactZh.text(), /已保留m00028锚点 m00025/);
+
+  const compactEn = await renderPluginItem(t, "compression-notice", 1, {
+    raw: SAMPLE_SKIPPED_DEAD_PROTECTED,
+    ranges: ["m00001–m00009", "m00010–m00019", "m00020–m00029"],
+    blocks: 1,
+    tokens: 1,
+    foldedAt: "2026-04-01 10:15:00",
+    mediaCounts: [] as number[],
+    skippedRanges: [
+      { range: "m00001–m00009", reason: "dead" as const, refs: ["m00009"] },
+      { range: "m00010–m00019", reason: "dead" as const, refs: ["m00010", "m00019"] },
+    ],
+    protectedGroups: [{ refs: ["m00028"], anchorRef: "m00025" }],
+    hasOtherWarnings: false,
+  }, "en", { compact: true, platform: "ios", omitFontSize: true, light: true });
+  assert.equal(compactEn.text(), "Compressed 1 block · 2 ranges skipped");
+  assert.doesNotMatch(compactEn.text(), /token(?:s)? saved|1 message kept/);
+  assert.equal(
+    compactEn.buttons()[0].props.accessibilityLabel,
+    "Compressed 1 block · ~1 token saved · 2 ranges skipped · 1 message kept",
+  );
+  await compactEn.pressButton(0);
+  assert.match(compactEn.text(), /Saved~1 token/);
+  assert.match(compactEn.text(), /Remaining rangesm00020–m00029/);
+
+  // Mixed known skipped + media + unknown warning auto-expands with alert and opens original notice
+  const mixedWarningZh = await renderNotice(t, SAMPLE_SKIPPED_WITH_UNKNOWN, "zh-CN", "complete", true);
+  assert.equal(mixedWarningZh.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(mixedWarningZh.buttons()[0].props["aria-expanded"], true);
+  assert.equal(mixedWarningZh.buttons()[1].props.accessibilityState.expanded, true);
+  assert.equal(mixedWarningZh.buttons()[1].props["aria-expanded"], true);
+  assert.equal(
+    mixedWarningZh.buttons()[0].props.accessibilityLabel,
+    "已压缩 1 块 · 约省 6,400 个 token · 已跳过 1 段 · 已保留媒体消息 · 含额外警告",
+  );
+  const mixedWarningText = mixedWarningZh.text();
+  assert.match(mixedWarningText, /^已压缩 1 块 · 已跳过 1 段 · 含额外警告/);
+  assert.match(mixedWarningText, /节省约 6,400 个 token/);
+  assert.match(mixedWarningText, /其余范围m00010–m00019/);
+  assert.match(mixedWarningText, /已跳过m00001–m00009失效引用 m00009/);
+  assert.match(mixedWarningText, /已保留 2 条相关消息/);
+  assert.match(mixedWarningText, /包含其他未识别的警告/);
+  assert.match(mixedWarningText, /Custom synthetic notice m00010–m00019 kept for budget review/);
+  assert.equal(mixedWarningZh.tree.root.findAll((node: ReactTestInstance) => node.props.accessibilityRole === "alert").length, 1);
+
+  const mixedWarningEn = await renderNotice(t, SAMPLE_SKIPPED_WITH_UNKNOWN, "en");
+  assert.equal(mixedWarningEn.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(mixedWarningEn.buttons()[1].props.accessibilityState.expanded, true);
+  assert.match(mixedWarningEn.text(), /Compressed 1 block · ~6,400 tokens saved · 1 range skipped · media kept · Extra warnings/);
+  assert.match(mixedWarningEn.text(), /Custom synthetic notice m00010–m00019 kept for budget review/);
+});
+
 test("standalone Gemini 400 thought_signature error uses concise header, expands merged details by default, and keeps raw error collapsed until toggled", async (t) => {
   const zh = await renderNotice(t, SAMPLE_SIGNATURE_ERROR, "zh-CN", "streaming");
   assert.equal(zh.buttons().length, 2);
@@ -982,6 +1200,8 @@ test("all four NoticeShell renderers align icon/text columns and row height with
   for (const [sample, compact] of [
     [SAMPLE_PLAIN, false],
     [SAMPLE_PLAIN, true],
+    [SAMPLE_SKIPPED_DEAD_PROTECTED, false],
+    [SAMPLE_SKIPPED_DEAD_PROTECTED, true],
     [SAMPLE_STATUS_UNCOMPRESSED, false],
     [SAMPLE_SIGNATURE_ERROR, false],
     [SAMPLE_SIGNATURE_ERROR, true],
