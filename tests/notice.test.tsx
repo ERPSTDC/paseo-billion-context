@@ -11,6 +11,8 @@ import type {
   PluginTimelineTransformerContribution,
 } from "@getpaseo/plugin/client";
 import { PluginTranslationProvider, PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import type { FailureNotice } from "../client/failure-notice.ts";
+import { sampleFailure } from "./fixtures/failure.ts";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const require = createRequire(import.meta.url);
@@ -200,7 +202,7 @@ function mountClient(t: TestContext) {
     assert.equal(renderers.length, 0);
   });
   assert.equal(transformers.length, 1);
-  assert.equal(renderers.length, 4);
+  assert.equal(renderers.length, 5);
   const findRenderer = (kind: string, version: number) => {
     const match = renderers.find((entry) => entry.kind === kind && entry.version === version);
     assert.ok(match, `missing renderer for ${kind}@${version}`);
@@ -210,6 +212,7 @@ function mountClient(t: TestContext) {
   findRenderer("status-notice", 1);
   findRenderer("signature-notice", 1);
   findRenderer("activity-notice", 1);
+  findRenderer("failure-notice", 1);
   return { transformer: transformers[0], renderers, findRenderer, dispose };
 }
 
@@ -342,6 +345,9 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
     `${SAMPLE_ACTIVITY_SEARCH_BLOCKS}Extra trailing reply`,
     `${SAMPLE_ACTIVITY_EXPAND}Extra trailing reply`,
     "📊 [ACP] acp_status result:\n[acp-status]\nCOMPRESSED — 1 blocks | 34.4K original → 1.2K summary",
+    `Prefix text\n${sampleFailure}`,
+    `${sampleFailure}\nExtra trailing reply`,
+    sampleFailure.slice(0, 120),
   ]) {
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "complete" }), undefined);
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "streaming" }), undefined);
@@ -355,6 +361,7 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
     SAMPLE_ACTIVITY_SEARCH_BLOCKS,
     SAMPLE_ACTIVITY_SEARCH_ORIGINALS,
     SAMPLE_ACTIVITY_EXPAND,
+    sampleFailure,
   ]) {
     for (const phase of ["streaming", "complete"] as const) {
       const transformed = run({ item: { type: "assistant_message", text: sample }, phase });
@@ -1145,7 +1152,182 @@ test("activity expand notice summarizes block id and count, handles full and ran
   assert.match(compactRanged.text(), /Rangem00010–m00021/);
 });
 
-test("all four NoticeShell renderers align icon/text columns and row height with Paseo ExpandableBadge without shifting on toggle", async (t) => {
+test("compression failure notice uses danger tone, starts collapsed, expands concise details without range list, and toggles raw text", async (t) => {
+  const { transformer, findRenderer } = mountClient(t);
+  const transformed = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform({
+    item: { type: "assistant_message", text: sampleFailure },
+    phase: "complete",
+  });
+  assert.ok(transformed);
+  assert.equal(transformed.items.length, 1);
+  const entry = transformed.items[0];
+  assert.equal(entry.type, "plugin");
+  assert.equal(entry.kind, "failure-notice");
+  assert.equal(entry.version, 1);
+  const parsed = findRenderer(entry.kind, entry.version).schema.parse(entry.data) as FailureNotice;
+  assert.deepEqual(parsed.deadRefs, ["m00018"]);
+  assert.equal(parsed.cause, "content-changed");
+  assert.ok(parsed.rangeCount >= 2);
+  const expectedRange = `${parsed.startRef}–${parsed.endRef}`;
+
+  // Streaming zh-CN: danger styling, collapsed by default, concise single-line header
+  const zh = await renderNotice(t, sampleFailure, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[0].props["aria-expanded"], false);
+  assert.equal(zh.buttons()[0].props.accessibilityLabel, "压缩失败 · m00018 已失效");
+  assert.equal(zh.text(), "压缩失败 · m00018 已失效");
+  assert.doesNotMatch(zh.text(), /Compressible ranges|Context snapshot|Errors:|acp_status/);
+
+  const rootView = zh.tree.root.find((node: ReactTestInstance) => String(node.type) === "View");
+  const rootStyle = Object.assign({}, ...(Array.isArray(rootView.props.style) ? rootView.props.style.filter(Boolean) : [rootView.props.style]));
+  assert.equal(rootStyle.borderColor, "#d44");
+  const headerIcon = zh.tree.root.find((node: ReactTestInstance) => String(node.type) === "Icon" && node.props.name === "AlertTriangle");
+  assert.equal(headerIcon.props.color, "#d44");
+
+  // Expand details: range, dead refs, cause, candidate count, advice alert, no big range list, no auto actions
+  await zh.pressButton(0);
+  assert.equal(zh.buttons().length, 2);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[0].props["aria-expanded"], true);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[1].props["aria-expanded"], false);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "查看原始通知");
+
+  const expandedZh = zh.text();
+  assert.match(expandedZh, new RegExp(`失败范围示例${expectedRange}`));
+  assert.match(expandedZh, /失效编号m00018/);
+  assert.match(expandedZh, /原因消息已更新，旧编号失效/);
+  assert.match(expandedZh, new RegExp(`当时可压缩${parsed.rangeCount.toLocaleString("zh-CN")} 段`));
+  assert.match(expandedZh, /请勿重试原范围。运行 acp_status 查看最新可压缩范围。/);
+  assert.doesNotMatch(expandedZh, /Compressible ranges|Context snapshot|Errors:|\[tool \d+%/);
+  assert.equal(zh.tree.root.findAll((node: ReactTestInstance) => node.props.accessibilityRole === "alert").length, 1);
+
+  const selectableMono = zh.tree.root.findAll(
+    (node: ReactTestInstance) => String(node.type) === "Text" && node.props.selectable === true,
+  ).map((node) => String(node.props.children));
+  assert.ok(selectableMono.includes(expectedRange));
+  assert.ok(selectableMono.includes("m00018"));
+
+  // Toggle raw notice on and off
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[1].props["aria-expanded"], true);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "收起原始通知");
+  const rawNodes = zh.tree.root.findAll(
+    (node: ReactTestInstance) =>
+      String(node.type) === "Text"
+      && node.props.selectable === true
+      && String(node.props.children) === sampleFailure.trim(),
+  );
+  assert.equal(rawNodes.length, 1);
+  await zh.pressButton(1);
+  assert.doesNotMatch(zh.text(), /Context snapshot|Errors:/);
+  await zh.pressButton(0);
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+
+  // Complete (history) en: collapsed by default, expands localized details and toggles raw text
+  const en = await renderNotice(t, sampleFailure, "en", "complete");
+  assert.equal(en.buttons().length, 1);
+  assert.equal(en.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(en.buttons()[0].props.accessibilityLabel, "Compression failed · m00018 invalid");
+  assert.equal(en.text(), "Compression failed · m00018 invalid");
+  await en.pressButton(0);
+  assert.equal(en.buttons().length, 2);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Show original notice");
+  const expandedEn = en.text();
+  assert.match(expandedEn, new RegExp(`Example range${expectedRange}`));
+  assert.match(expandedEn, /Invalid refm00018/);
+  assert.match(expandedEn, /CauseThe messages changed and their old references expired\./);
+  assert.match(expandedEn, new RegExp(`Available at failure${parsed.rangeCount.toLocaleString("en")} ranges`));
+  assert.match(expandedEn, /Do not retry the original range\. Run acp_status to check the latest compressible ranges\./);
+  assert.doesNotMatch(expandedEn, /Compressible ranges|Context snapshot|Errors:/);
+  assert.equal(en.tree.root.findAll((node: ReactTestInstance) => node.props.accessibilityRole === "alert").length, 1);
+  await en.pressButton(1);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Hide original notice");
+  assert.ok(en.text().includes("Context snapshot"));
+
+  // Verify schema validation passes directly through registered renderer
+  assert.equal(findRenderer("failure-notice", 1).schema.safeParse(parsed).success, true);
+});
+
+test("compression failure notice keeps multi-ref headers compact and handles zero candidates and other causes", async (t) => {
+  const multiFailure = {
+    raw: sampleFailure,
+    startRef: "m00018",
+    endRef: "m00030",
+    deadRefs: ["m00018", "m00021", "m00025", "m00030"],
+    cause: "substrate-destruction",
+    rangeCount: 0,
+  };
+
+  // Wide zh-CN: header avoids crowding all refs, details list every dead ref and zero candidates
+  const wideZh = await renderPluginItem(t, "failure-notice", 1, multiFailure, "zh-CN");
+  assert.equal(wideZh.text(), "压缩失败 · m00018 等 4 个已失效");
+  assert.doesNotMatch(wideZh.text(), /m00021|m00025|m00030/);
+  await wideZh.pressButton(0);
+  assert.match(wideZh.text(), /失败范围示例m00018–m00030/);
+  assert.match(wideZh.text(), /失效编号m00018、m00021、m00025、m00030/);
+  assert.match(wideZh.text(), /原因会话历史已被改写或外部压缩，旧编号失效/);
+  assert.match(wideZh.text(), /当时可压缩0 段(?!（)/);
+
+  // Compact narrow zh-CN on iOS light theme without theme.fontSize
+  const compactZh = await renderPluginItem(t, "failure-notice", 1, multiFailure, "zh-CN", {
+    compact: true, platform: "ios", omitFontSize: true, light: true,
+  });
+  assert.equal(compactZh.text(), "压缩失败 · 4 个编号已失效");
+  assert.equal(compactZh.buttons()[0].props.accessibilityLabel, "压缩失败 · m00018 等 4 个已失效");
+  const lightRoot = compactZh.tree.root.find((node: ReactTestInstance) => String(node.type) === "View");
+  const lightStyle = Object.assign({}, ...(Array.isArray(lightRoot.props.style) ? lightRoot.props.style.filter(Boolean) : [lightRoot.props.style]));
+  assert.equal(lightStyle.borderColor, "#c22");
+
+  // Wide and compact en
+  const wideEn = await renderPluginItem(t, "failure-notice", 1, multiFailure, "en");
+  assert.equal(wideEn.text(), "Compression failed · m00018 (4 invalid)");
+  assert.doesNotMatch(wideEn.text(), /m00021|m00025|m00030/);
+  await wideEn.pressButton(0);
+  assert.match(wideEn.text(), /Invalid refsm00018, m00021, m00025, m00030/);
+  assert.match(wideEn.text(), /CauseSession history was rewritten or compacted externally, expiring these references\./);
+  assert.match(wideEn.text(), /Available at failure0 ranges(?! \()/);
+
+  const compactEn = await renderPluginItem(t, "failure-notice", 1, multiFailure, "en", { compact: true });
+  assert.equal(compactEn.text(), "Compression failed · 4 refs invalid");
+  assert.equal(compactEn.buttons()[0].props.accessibilityLabel, "Compression failed · m00018 (4 invalid)");
+
+  // Unknown cause and singular candidate count
+  const unknownSingle = {
+    raw: sampleFailure,
+    startRef: "m00010",
+    endRef: "m00018",
+    deadRefs: ["m00018"],
+    cause: "unknown",
+    rangeCount: 1,
+  };
+  const unknownZh = await renderPluginItem(t, "failure-notice", 1, unknownSingle, "zh-CN");
+  await unknownZh.pressButton(0);
+  assert.match(unknownZh.text(), /原因消息已被改写或移除，旧编号失效/);
+  assert.match(unknownZh.text(), /当时可压缩1 段/);
+
+  const unknownEn = await renderPluginItem(t, "failure-notice", 1, unknownSingle, "en");
+  await unknownEn.pressButton(0);
+  assert.match(unknownEn.text(), /CauseThe messages were rewritten or removed, expiring these references\./);
+  assert.match(unknownEn.text(), /Available at failure1 range(?!s)/);
+
+  // Unrecognized and prototype-named cause codes fall back safely without hitting Object.prototype
+  for (const cause of ["history-pruned", "constructor"]) {
+    const otherCause = { ...unknownSingle, cause, rangeCount: 3 };
+    const otherZh = await renderPluginItem(t, "failure-notice", 1, otherCause, "zh-CN");
+    await otherZh.pressButton(0);
+    assert.match(otherZh.text(), new RegExp(`原因${cause}（旧编号已失效）`));
+
+    const otherEn = await renderPluginItem(t, "failure-notice", 1, otherCause, "en");
+    await otherEn.pressButton(0);
+    assert.match(otherEn.text(), new RegExp(`Cause${cause} \\(old references are no longer valid\\)`));
+  }
+});
+
+test("all five NoticeShell renderers align icon/text columns and row height with Paseo ExpandableBadge without shifting on toggle", async (t) => {
   const flatten = (style: unknown): Record<string, number | string> => {
     const resolved = typeof style === "function" ? style({ pressed: false }) : style;
     const out: Record<string, number | string> = {};
@@ -1210,6 +1392,8 @@ test("all four NoticeShell renderers align icon/text columns and row height with
     [SAMPLE_ACTIVITY_SEARCH_BLOCKS, false],
     [SAMPLE_ACTIVITY_SEARCH_ORIGINALS, true],
     [SAMPLE_ACTIVITY_EXPAND, false],
+    [sampleFailure, false],
+    [sampleFailure, true],
   ] as const) {
     const view = await renderNotice(t, sample, "zh-CN", "complete", compact);
     const before = measure(view.tree);

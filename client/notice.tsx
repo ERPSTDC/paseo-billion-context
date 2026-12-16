@@ -8,6 +8,7 @@ import {
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { parseActivityNotice } from "./activity-notice.ts";
 import { parseCompression, type CompressionNotice } from "./compression.ts";
+import { parseFailureNotice } from "./failure-notice.ts";
 import { messages } from "./messages.ts";
 import { parseSignatureNotice, type SignatureNotice } from "./signature-notice.ts";
 import { parseStatusNotice, type StatusNotice } from "./status-notice.ts";
@@ -21,6 +22,8 @@ export const SIGNATURE_NOTICE_KIND = "signature-notice";
 export const SIGNATURE_NOTICE_VERSION = 1;
 export const ACTIVITY_NOTICE_KIND = "activity-notice";
 export const ACTIVITY_NOTICE_VERSION = 1;
+export const FAILURE_NOTICE_KIND = "failure-notice";
+export const FAILURE_NOTICE_VERSION = 1;
 
 export const transformAcpNotice: PluginTimelineTransformerContribution<"assistant_message">["transform"] = ({
   item,
@@ -66,6 +69,17 @@ export const transformAcpNotice: PluginTimelineTransformerContribution<"assistan
         kind: ACTIVITY_NOTICE_KIND,
         version: ACTIVITY_NOTICE_VERSION,
         data: activity,
+      }],
+    };
+  }
+  const failure = parseFailureNotice(item.text);
+  if (failure) {
+    return {
+      items: [{
+        type: "plugin",
+        kind: FAILURE_NOTICE_KIND,
+        version: FAILURE_NOTICE_VERSION,
+        data: failure,
       }],
     };
   }

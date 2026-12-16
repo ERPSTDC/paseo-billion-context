@@ -2,6 +2,8 @@ import type { PluginAgentCommandContext, PluginAgentPanelProps, PluginClientCont
 import { ActivityNoticeItem } from "./client/activity-item.tsx";
 import { activityNoticeSchema } from "./client/activity-notice.ts";
 import { compressionSchema } from "./client/compression.ts";
+import { FailureNoticeItem } from "./client/failure-item.tsx";
+import { failureNoticeSchema } from "./client/failure-notice.ts";
 import { messages } from "./client/messages.ts";
 import {
   ACP_NOTICE_TRANSFORMER_ID,
@@ -10,6 +12,8 @@ import {
   COMPRESSION_NOTICE_KIND,
   COMPRESSION_NOTICE_VERSION,
   CompressionNoticeItem,
+  FAILURE_NOTICE_KIND,
+  FAILURE_NOTICE_VERSION,
   SIGNATURE_NOTICE_KIND,
   SIGNATURE_NOTICE_VERSION,
   SignatureNoticeItem,
@@ -80,6 +84,12 @@ export default function contribute(client: PluginClientContext) {
       version: ACTIVITY_NOTICE_VERSION,
       schema: activityNoticeSchema,
       Component: ActivityNoticeItem,
+    }),
+    client.addTimelineRenderer({
+      kind: FAILURE_NOTICE_KIND,
+      version: FAILURE_NOTICE_VERSION,
+      schema: failureNoticeSchema,
+      Component: FailureNoticeItem,
     }),
   ];
   return async () => {
