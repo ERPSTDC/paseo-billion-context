@@ -23,6 +23,7 @@ if (process.env.PBC_TEST_STALLED_CHILD) {
 function serve() {
   const instanceId = randomUUID();
   createServer((req, res) => {
+    if (req.url === "/__bili/status") return res.end(JSON.stringify({ inFlight: 0 }));
     const env = process.env;
     res.end(JSON.stringify({
       ok: true, version: "test", instanceId, pid: process.pid,

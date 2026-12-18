@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Settings } from "../shared/settings.ts";
-import { health } from "./metrics.ts";
+import { probeHealth, readInFlight } from "./metrics.ts";
+import { defaults, RestartBudget, Watchdog, type Timing } from "./supervision.ts";
 import { resolveUpstream } from "./upstream.ts";
 
 const HOST = "127.0.0.1";
@@ -42,16 +43,35 @@ function launchKey(s: Settings) {
     : [s.mode, s.port, s.binary, s.upstreamMode, s.upstreamProxy, s.target, s.modelWindows, s.modelMaxOutputs]);
 }
 
+type Source = "configure" | "ensure" | "timer" | "start" | "stop" | "restart" | "dispose" | "stall";
+type Managed = {
+  child: ChildProcess;
+  baseUrl: string;
+  port: number;
+  instanceId?: string;
+  watch: Watchdog;
+  exited: AbortController;
+  stopping?: Source;
+};
+
+const now = () => performance.now();
+const pause = (ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {});
+
 export class ProxyManager {
+  private readonly timing: Timing;
+  private readonly shutdown = new AbortController();
+  private budget: RestartBudget;
   private settings?: Settings;
-  private child?: ChildProcess;
+  private requested?: Settings;
+  private owned?: Managed;
   private port = 0;
-  private disposed = false;
   private timer?: NodeJS.Timeout;
+  private probing?: AbortController;
   private queue = Promise.resolve();
   private checking?: Promise<string>;
-  private failures = 0;
-  private retryAt = 0;
+  private restarting?: Promise<void>;
+  private configuredAt?: number;
+  private revision = 0;
   private state = {
     baseUrl: null as string | null,
     running: false,
@@ -60,117 +80,271 @@ export class ProxyManager {
     error: null as string | null,
   };
 
+  constructor(options: Partial<Timing> = {}) {
+    this.timing = { ...defaults, ...options };
+    this.budget = new RestartBudget(this.timing);
+  }
+
   snapshot() {
     return { ...this.state };
   }
 
-  // Settings, RPC actions and hooks share a single owner. A failed operation
-  // must release the queue so a later start/reconfiguration can recover.
+  private get disposed() {
+    return this.shutdown.signal.aborted;
+  }
+
   private serial<T>(task: () => Promise<T>): Promise<T> {
     const result = this.queue.then(task);
     this.queue = result.then(() => {}, () => {});
     return result;
   }
 
-  configure(settings: Settings): Promise<void> {
+  private interrupt() {
+    this.revision++;
+    this.configuredAt = undefined;
+    this.cancelTimer();
+    this.restarting = undefined;
     this.checking = undefined;
+    this.probing?.abort();
+  }
+
+  configure(settings: Settings): Promise<void> {
+    const last = this.requested;
+    this.requested = settings;
+    // Policy-only changes must leave timers, manual pause and cooldown intact.
+    if (last && last.enabled === settings.enabled && launchKey(last) === launchKey(settings)) {
+      return this.queue;
+    }
+    this.interrupt();
+    const revision = this.revision;
     return this.serial(async () => {
       if (this.disposed) return;
       const previous = this.settings;
+      await this.stop("configure");
+      if (this.disposed) return;
       this.settings = settings;
       if (!previous || previous.mode !== settings.mode || !previous.enabled) this.state.paused = false;
       if (!previous || previous.port !== settings.port) this.port = settings.port;
-      if (!settings.enabled || !previous || launchKey(previous) !== launchKey(settings)) {
-        await this.stop();
-        this.state.upstreamSource = settings.mode === "external" ? "external" : "direct";
+      this.state.upstreamSource = settings.mode === "external" ? "external" : "direct";
+      this.budget = new RestartBudget(this.timing);
+      if (settings.enabled && !this.state.paused && revision === this.revision) {
+        await this.check("configure").catch(() => {});
       }
-      // A missing executable or offline external service must not prevent
-      // registration. The hook chooses how to handle these errors in ensure().
-      if (settings.enabled && !this.state.paused) await this.check().catch(() => {});
     });
+  }
+
+  private share(result: Promise<string>) {
+    const check = result.finally(() => {
+      if (this.checking === check) this.checking = undefined;
+    });
+    this.checking = check;
+    return check;
   }
 
   ensure(): Promise<string> {
-    if (!this.checking) {
-      const check = this.serial(() => this.check()).finally(() => {
-        if (this.checking === check) this.checking = undefined;
-      });
-      this.checking = check;
-    }
-    return this.checking;
+    const revision = this.revision;
+    return this.checking ?? this.share(this.serial(() => {
+      if (revision !== this.revision) throw new Error("Proxy state changed");
+      return this.check("ensure");
+    }));
   }
 
   control(action: "start" | "stop" | "restart"): Promise<void> {
-    this.checking = undefined;
-    return this.serial(async () => {
+    if (action === "restart" && this.restarting) return this.restarting;
+    this.restarting = undefined;
+    if (action !== "start" && this.requested?.mode === "managed") this.interrupt();
+    const revision = this.revision;
+    const result = this.serial(async () => {
       if (this.disposed || !this.settings?.enabled) throw new Error("Proxy disabled");
       if (this.settings.mode === "external") throw new Error("External proxy is read-only");
       this.state.paused = action === "stop";
-      if (action !== "start") await this.stop();
-      this.retryAt = 0;
-      if (action !== "stop") await this.check();
+      if (action !== "start") await this.stop(action);
+      // A stop or launch change can arrive while the old child drains. Apply
+      // pause state in order, but only the latest intent may spawn a child.
+      if (action !== "stop" && revision === this.revision) {
+        if (!this.owned) this.budget = new RestartBudget(this.timing);
+        try {
+          await this.check(action);
+        } catch (error) {
+          if (revision === this.revision) throw error;
+        }
+      }
     });
+    if (action !== "restart") return result;
+    const restart = result.finally(() => {
+      if (this.restarting === restart) this.restarting = undefined;
+    });
+    this.restarting = restart;
+    return restart;
   }
 
-  async dispose() {
-    // Interrupt startup immediately. Paseo allows 2 seconds for plugin cleanup.
-    this.disposed = true;
-    await Promise.all([this.stop(), this.queue]);
+  private cancelTimer() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
   private schedule(ms: number) {
-    clearTimeout(this.timer);
+    this.cancelTimer();
     if (this.disposed || this.state.paused || !this.settings?.enabled) return;
-    this.timer = setTimeout(() => void this.ensure().catch(() => {}), ms);
-    this.timer.unref();
+    const timer = setTimeout(() => {
+      void this.serial(async () => {
+        // Publish a heartbeat only once it has the queue and is still current.
+        // Never replace an ensure already queued behind this tick.
+        if (this.timer !== timer) return;
+        this.timer = undefined;
+        const tick = this.check("timer");
+        await (this.checking ? tick : this.share(tick));
+      }).catch(() => {});
+    }, ms);
+    this.timer = timer;
+    timer.unref();
   }
 
-  private async check(): Promise<string> {
+  private async check(source: Source): Promise<string> {
     const settings = this.settings;
     if (!settings?.enabled || this.disposed) throw new Error("Proxy disabled");
     if (this.state.paused) throw new Error("Proxy stopped");
-    const remaining = this.retryAt - Date.now();
-    if (remaining > 0) {
-      this.schedule(remaining);
+    // Hand off the verified startup response once to the adjacent open hook.
+    // Every intervening check, interruption or exit invalidates the handoff.
+    const configuredAt = this.configuredAt;
+    this.configuredAt = undefined;
+    if (source === "ensure" && configuredAt !== undefined && now() - configuredAt <= 250
+        && this.state.running && this.state.baseUrl
+        && (settings.mode === "external" || (this.owned?.instanceId && !this.owned.stopping
+          && this.owned.child.exitCode === null && this.owned.child.signalCode === null))) {
+      return this.state.baseUrl;
+    }
+    // The timer owns retries. Hook traffic cannot spend the restart budget,
+    // move the heartbeat, or manufacture consecutive failures.
+    if (source === "ensure" && this.timer && !this.state.running) {
       throw new Error(this.state.error ?? UNHEALTHY);
     }
+    const probe = this.probing = new AbortController();
+    if (source !== "ensure") this.cancelTimer();
     try {
       if (settings.mode === "external") {
-        this.state.baseUrl = externalOrigin(settings.externalUrl);
-        if (!await health(this.state.baseUrl, AbortSignal.timeout(800))) throw new Error(UNHEALTHY);
-      } else if (!this.child) {
-        await this.launch(settings);
-      } else {
-        const child = this.child;
-        const data = await health(this.state.baseUrl!, AbortSignal.timeout(800));
-        if (!data || data.pid !== child.pid || this.child !== child) {
-          // Avoid killing an active process over one missed heartbeat.
-          if (this.failures >= 1) await this.terminate();
-          throw new Error(UNHEALTHY);
+        const baseUrl = externalOrigin(settings.externalUrl);
+        return await this.observe(source, baseUrl, undefined, probe.signal, false);
+      }
+      let owned = this.owned;
+      const launching = !owned;
+      if (!owned) {
+        if (source === "timer") this.budget.restarting(now());
+        try {
+          owned = await this.launch(settings, probe.signal, source);
+        } catch (error) {
+          if (probe.signal.aborted) throw new Error("Proxy disabled");
+          this.state.error = error instanceof Error ? error.message : "Cannot launch bili";
+          this.retry(source, this.state.error === "Port unavailable" ? "port-unavailable"
+            : this.state.error === "Invalid upstream proxy" ? "invalid-upstream" : "launch");
+          throw new Error(this.state.error);
         }
       }
-      if (this.disposed || !this.state.baseUrl) throw new Error("Proxy disabled");
-      this.state.running = true;
-      this.state.error = null;
-      this.failures = this.retryAt = 0;
-      this.schedule(10_000);
-      return this.state.baseUrl;
+      const signal = AbortSignal.any([probe.signal, owned.exited.signal]);
+      return await this.observe(source, owned.baseUrl, owned, signal, launching);
     } catch (error) {
-      this.state.running = false;
-      if (this.disposed) throw new Error("Proxy disabled");
-      this.state.error = error instanceof Error ? error.message : UNHEALTHY;
-      const ms = Math.min(30_000, 1000 * 2 ** this.failures++);
-      this.retryAt = Date.now() + ms;
-      this.schedule(ms);
-      throw new Error(this.state.error);
+      if (!this.disposed && !probe.signal.aborted && settings.mode === "external") {
+        this.state.running = false;
+        this.state.error = error instanceof Error ? error.message : UNHEALTHY;
+      }
+      throw error;
+    } finally {
+      this.probing = undefined;
     }
   }
 
-  private async launch(settings: Settings) {
+  private async observe(source: Source, baseUrl: string, owned: Managed | undefined,
+      signal: AbortSignal, launching: boolean): Promise<string> {
+    const { healthTimeoutMs, intervalMs } = this.timing;
+    // Give both bind and history loading a fast path. These retries neither
+    // advance the watchdog nor truncate an individual health request. The
+    // hook owns its 8s deadline and can detach while a cold start continues.
+    const readyUntil = now() + 7200;
+    const watch = owned?.watch;
+    let confirming = false;
+    for (;;) {
+      const started = now();
+      const result = await probeHealth(baseUrl, healthTimeoutMs, signal);
+      if (signal.aborted) throw new Error(this.state.error ?? UNHEALTHY);
+      const probeMs = Math.round(now() - started);
+      if (watch) watch.probeMs = probeMs;
+      if (launching && !result.ok && (result.kind === "refused" || result.kind === "starting")
+          && now() < readyUntil) {
+        await pause(80, signal);
+        continue;
+      }
+      const kind = !result.ok ? result.kind
+        : owned && result.pid !== owned.child.pid ? "pid-mismatch"
+        : owned?.instanceId && owned.instanceId !== result.instanceId ? "instance-mismatch"
+        : "healthy";
+      if (result.ok && kind === "healthy") {
+        const recovered = !this.state.running;
+        if (owned) {
+          owned.instanceId = result.instanceId;
+          owned.watch.healthy();
+          this.budget.healthy(now());
+          // Pin only the first verified auto port. Live ACP clients retain it.
+          this.port = owned.port;
+        }
+        this.state.baseUrl = baseUrl;
+        this.state.running = true;
+        this.state.error = null;
+        if (source === "configure" || ((source === "start" || source === "restart") && this.checking)) {
+          // Manual starts may hand off only to an already queued ensure.
+          // Only the current promise chain may consume startup readiness.
+          // The age check also covers a blocked event loop.
+          const verified = this.configuredAt = now();
+          setImmediate(() => {
+            if (this.configuredAt === verified) this.configuredAt = undefined;
+          }).unref();
+        }
+        if (recovered) this.log("ready", source, kind, owned, { probeMs });
+        if (!this.timer) this.schedule(intervalMs);
+        return baseUrl;
+      }
+
+      this.state.running = false;
+      this.state.error = UNHEALTHY;
+      this.budget.unhealthy();
+      if (watch) watch.failures++;
+      let stalled = false;
+      if (watch && source === "timer") {
+        if (!confirming) watch.scheduledFailures++;
+        const count = await readInFlight(baseUrl, healthTimeoutMs, signal);
+        if (signal.aborted) throw new Error(this.state.error ?? UNHEALTHY);
+        stalled = watch.stalled(now(), count, this.timing);
+      }
+      const phase = stalled ? (confirming ? "stalled" : "confirming")
+        : watch?.inFlight ? "busy" : owned && !owned.instanceId ? "starting" : "unhealthy";
+      this.log("probe", source, kind, owned, { probeMs, phase });
+      if (stalled && owned) {
+        // The event loop may have resumed while /status was pending. Give
+        // health a final veto and sample activity again before sending TERM.
+        if (!confirming) {
+          confirming = true;
+          continue;
+        }
+        await this.terminate(owned, "stall");
+        if (!this.disposed) this.retry("stall", kind, owned);
+      } else if (!this.timer) {
+        this.schedule(intervalMs);
+      }
+      throw new Error(UNHEALTHY);
+    }
+  }
+
+  private retry(source: Source, reason: string, owned?: Managed) {
+    const { delayMs, circuit } = this.budget.failed(now());
+    this.log(circuit ? "cooldown" : "backoff", source, reason, owned, { delayMs });
+    this.schedule(delayMs);
+  }
+
+  private async launch(settings: Settings, signal: AbortSignal, source: Source) {
     const upstream = await resolveUpstream(settings);
+    if (signal.aborted) throw new Error("Proxy disabled");
     this.state.upstreamSource = upstream.source;
     const port = await availablePort(this.port).catch(() => { throw new Error("Port unavailable"); });
-    if (this.disposed) throw new Error("Proxy disabled");
+    if (signal.aborted || this.disposed) throw new Error("Proxy disabled");
     const baseUrl = `http://${HOST}:${port}`;
     const env = {
       ...process.env,
@@ -191,53 +365,103 @@ export class ProxyManager {
     } catch {
       throw new Error("Cannot launch bili");
     }
-    child.on("error", () => {}); // spawn failures are also reported via close / absent PID
+    child.on("error", () => {}); // spawn failures are also reported via absent PID
     if (!child.pid) throw new Error("Cannot launch bili");
-    this.child = child;
-    child.once("close", () => {
-      if (this.child !== child) return;
-      this.child = undefined;
+    const owned: Managed = {
+      child, baseUrl, port, watch: new Watchdog(), exited: new AbortController(),
+    };
+    this.owned = owned;
+    this.log("spawn", source, "launch", owned);
+    child.once("exit", (exitCode, signal) => {
+      if (this.owned !== owned) return;
+      this.owned = undefined;
+      this.configuredAt = undefined;
+      owned.exited.abort();
       this.state.baseUrl = null;
       this.state.running = false;
-      this.state.error = "bili exited";
-      this.schedule(1000);
-    });
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      if (this.child !== child) throw new Error("bili exited");
-      const data = await health(baseUrl, AbortSignal.timeout(450));
-      if (data && this.child === child && data.pid === child.pid) {
-        // Pin the first successful auto port: live ACP clients retain this URL.
-        this.port = port;
-        this.state.baseUrl = baseUrl;
-        return;
+      this.log("exit", owned.stopping ?? source, owned.stopping ? "expected" : "crash", owned, { exitCode, signal });
+      if (!owned.stopping && !this.disposed) {
+        this.state.error = "bili exited";
+        this.retry(source, "crash", owned);
       }
-      await delay(80);
-    }
-    await this.terminate();
-    throw new Error("bili startup timed out");
+    });
+    return owned;
   }
 
-  private async stop() {
-    clearTimeout(this.timer);
-    this.failures = this.retryAt = 0;
-    this.state.error = null;
-    await this.terminate();
-  }
-
-  private async terminate() {
-    const child = this.child;
-    this.child = undefined;
+  private async stop(source: Source) {
+    this.cancelTimer();
     this.state.baseUrl = null;
     this.state.running = false;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise<void>((resolve) => {
-      const force = setTimeout(() => child.kill("SIGKILL"), 1250);
-      child.once("close", () => {
-        clearTimeout(force);
-        resolve();
-      });
-      child.kill("SIGTERM");
-    });
+    this.state.error = null;
+    if (this.owned) await this.terminate(this.owned, source);
+  }
+
+  private async drain(owned: Managed, source: Source) {
+    const signal = AbortSignal.any([this.shutdown.signal, owned.exited.signal]);
+    const end = now() + this.timing.drainMs;
+    while (!signal.aborted && now() < end) {
+      const remaining = Math.ceil(end - now());
+      const count = await readInFlight(owned.baseUrl, Math.min(remaining, this.timing.healthTimeoutMs), signal);
+      if (signal.aborted) return;
+      owned.watch.inFlight = count;
+      if (count === 0) break;
+      await pause(Math.min(200, end - now()), signal);
+    }
+    if (!signal.aborted) this.log("drain", source, owned.watch.inFlight === 0 ? "idle" : "deadline", owned);
+  }
+
+  private async terminate(owned: Managed, source: Source) {
+    owned.stopping = source;
+    if (source !== "stall" && !this.disposed) await this.drain(owned, source);
+    const exited = owned.exited.signal;
+    if (exited.aborted) return;
+    const send = (signal: NodeJS.Signals) => {
+      this.log("signal", this.disposed ? "dispose" : source, source, owned, { signal });
+      // Only a child handle from spawn can receive signals, never a probed PID.
+      owned.child.kill(signal);
+    };
+    send("SIGTERM");
+    const end = now() + this.timing.termMs;
+    if (!this.disposed) {
+      await pause(this.timing.termMs, AbortSignal.any([this.shutdown.signal, exited]));
+    }
+    if (this.disposed && !exited.aborted) {
+      await pause(Math.min(1250, end - now()), exited);
+    }
+    if (!exited.aborted) {
+      send("SIGKILL");
+      await new Promise<void>(resolve => exited.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  }
+
+  async dispose() {
+    if (!this.disposed) {
+      this.shutdown.abort();
+      this.interrupt();
+      void this.serial(() => this.stop("dispose"));
+    }
+    const done = new AbortController();
+    try {
+      // Retain the child handle and exit listener even if the OS cannot
+      // immediately reap a SIGKILLed process within the plugin's deadline.
+      await Promise.race([this.queue, pause(1800, done.signal)]);
+    } finally {
+      done.abort();
+    }
+  }
+
+  private log(event: string, source: Source, reason: string, owned?: Managed,
+      details?: { phase?: string; probeMs?: number; signal?: NodeJS.Signals | null; exitCode?: number | null; delayMs?: number }) {
+    // Log only fixed categories and numeric evidence. No argv, env, URLs,
+    // instance identifiers, response bodies or raw exceptions.
+    console.info(JSON.stringify({
+      time: new Date().toISOString(), component: "bili", event, source, reason,
+      pid: owned?.child.pid ?? null,
+      uptimeMs: owned ? Math.round(now() - owned.watch.bornAt) : null,
+      failures: owned?.watch.failures ?? 0, scheduledFailures: owned?.watch.scheduledFailures ?? 0,
+      inFlight: owned?.watch.inFlight ?? null, probeMs: owned?.watch.probeMs ?? null,
+      healthTimeoutMs: this.timing.healthTimeoutMs, stallMs: this.timing.stallMs,
+      ...details,
+    }));
   }
 }

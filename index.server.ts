@@ -6,6 +6,8 @@ import { enabledFor, inject, overrideField, providers, sessionOverride } from ".
 import { cliLaunch, directCodex } from "./server/launch.ts";
 import { readMetrics } from "./server/metrics.ts";
 
+const HOOK_TIMEOUT_MS = 8000;
+
 export default function contribute(server: PluginServerContext) {
   const registration = server.registerSettings(settingsDefinition);
   const manager = new ProxyManager();
@@ -15,6 +17,18 @@ export default function contribute(server: PluginServerContext) {
   let closed = false;
   let updated = false;
 
+  // A host RPC may still resolve after a settings change or shutdown. Invalidate
+  // both the proxy rewrite and the explicit Codex fallback for those opens.
+  const pending = new Set<{ agentId: string; cancel: () => void }>();
+  const cancelOpens = (agentId?: string) => {
+    for (const open of pending) {
+      if (agentId === undefined || agentId === open.agentId) {
+        pending.delete(open);
+        open.cancel();
+      }
+    }
+  };
+
   const apply = async (state?: Awaited<ReturnType<typeof registration.read>>) => {
     if (closed) return;
     settings = state?.status === "ready" ? state.values : { ...DEFAULT_SETTINGS, enabled: false };
@@ -23,6 +37,7 @@ export default function contribute(server: PluginServerContext) {
   };
   const unsubscribe = registration.subscribe((state) => {
     updated = true;
+    cancelOpens();
     return apply(state);
   });
   const ready = registration.read().catch(() => undefined).then((state) => {
@@ -31,18 +46,23 @@ export default function contribute(server: PluginServerContext) {
 
   const removeHook = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     const adapter = providers.get(request.provider);
-    if (!adapter || request.purpose !== "interactive") return;
+    if (closed || !adapter || request.purpose !== "interactive") return;
 
     // Keep all work below Paseo's hook timeout, including slow host RPCs.
     // Late results cannot change the request or its routing record.
-    let timer: ReturnType<typeof setTimeout>;
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Proxy check timed out")), 8000);
-    });
+    const expires = performance.now() + HOOK_TIMEOUT_MS;
+    const { promise: deadline, reject } = Promise.withResolvers<never>();
+    const timer = setTimeout(() => reject(new Error("Proxy check timed out")), HOOK_TIMEOUT_MS);
+    const open = { agentId: request.agentId, cancel: () => reject(new Error("Open cancelled")) };
+    pending.add(open);
+    const checkCurrent = () => {
+      if (!pending.has(open) || performance.now() >= expires) throw new Error("Proxy check expired");
+    };
     try {
       await Promise.race([ready, deadline]);
+      checkCurrent();
       const selected = settings;
-      if (closed || !enabledFor(request, selected)) {
+      if (!enabledFor(request, selected)) {
         routes.set(request.agentId, "skipped");
         return;
       }
@@ -52,23 +72,27 @@ export default function contribute(server: PluginServerContext) {
         manager.ensure(),
         paseo.config.get().then(({ config }) => config.providers[request.provider]?.env),
       ]), deadline]);
+      checkCurrent();
       const result = inject(request, adapter, baseUrl, selected, providerEnv);
       if (adapter.cli) {
         if (request.wrap) throw new Error("Another plugin already wraps this launcher");
         const env = { ...process.env, ...(providerEnv as NodeJS.ProcessEnv), ...request.env };
         result.wrap = await Promise.race([cliLaunch(request.provider, baseUrl, env, selected.codexUpstream), deadline]);
+        checkCurrent();
       }
       const proxy = manager.snapshot();
-      if (closed || selected !== settings || !proxy.running || proxy.baseUrl !== baseUrl) {
+      if (!proxy.running || proxy.baseUrl !== baseUrl) {
         throw new Error("Proxy configuration changed");
       }
       routes.set(request.agentId, "injected");
       return result;
     } catch {
-      routes.set(request.agentId, "failed");
+      if (closed || !enabledFor(request, settings)) return;
+      if (pending.has(open)) routes.set(request.agentId, "failed");
       if (!settings.failOpen) throw new Error("Billion Context is unavailable. Check the proxy settings.");
+      if (!pending.has(open)) return;
       if (request.provider === "codex" && settings.codexUpstream !== "configured"
-          && !request.wrap && enabledFor(request, settings) && process.platform !== "win32") {
+          && !request.wrap && process.platform !== "win32") {
         // Explicit native routing must not silently fall back to a configured
         // gateway when the local proxy is stopped.
         console.warn("Billion Context unavailable. Opening Codex directly on the selected upstream.");
@@ -76,10 +100,12 @@ export default function contribute(server: PluginServerContext) {
       }
       console.warn("Billion Context unavailable. Opening the session with its original configuration.");
     } finally {
-      clearTimeout(timer!);
+      pending.delete(open);
+      clearTimeout(timer);
     }
   });
   const removeClose = server.addHook("agent.close.after", async ({ agent }) => {
+    cancelOpens(agent.id);
     routes.delete(agent.id);
   });
 
@@ -92,8 +118,9 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(controlRpc, async ({ action }) => {
     await ready;
-    if (!settings.enabled || settings.mode !== "managed") return { ok: false };
+    if (closed || !settings.enabled || settings.mode !== "managed") return { ok: false };
     try {
+      if (action !== "start") cancelOpens();
       await manager.control(action);
       return { ok: true };
     } catch {
@@ -112,11 +139,11 @@ export default function contribute(server: PluginServerContext) {
       throw new Error("Proxy state changed. Refresh to retry.");
     }
     return {
-      ...proxy,
       ...metrics,
+      ...after,
       enabled: settings.enabled,
       mode: settings.mode,
-      error: settingsError ?? proxy.error ?? metrics.error,
+      error: settingsError ?? after.error ?? metrics.error,
       sessionEnabled: sessionOverride(agent?.metadata),
       providerEnabled: agent ? providers.get(agent.provider)?.enabled(settings) ?? false : undefined,
       route: (agentId && routes.get(agentId)) || "unknown",
@@ -126,6 +153,7 @@ export default function contribute(server: PluginServerContext) {
 
   return async () => {
     closed = true;
+    cancelOpens();
     removeHook();
     removeClose();
     await Promise.all([unsubscribe(), manager.dispose()]);

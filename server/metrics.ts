@@ -23,28 +23,33 @@ const statsSchema = z.object({
 });
 
 const reportsSchema = z.object({ reports: z.array(z.unknown()) });
+const statusSchema = z.object({ inFlight: z.number().int().nonnegative() });
+const RPC_TIMEOUT_MS = 1600;
+const invalid = new Error("Invalid bili response");
+const starting = new Error("bili starting");
 
 // A bili session can have a long report. Limit bytes, never follow a redirect,
 // and keep reports, prompts, proxy addresses and session titles off the RPC wire.
 function read(baseUrl: string, endpoint: string, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const req = get(baseUrl + "/__bili/" + endpoint, {
-      signal: signal ?? AbortSignal.timeout(1600),
+      signal: signal ?? AbortSignal.timeout(RPC_TIMEOUT_MS),
       agent: false,
     }, async (res) => {
       try {
-        if (res.statusCode !== 200) throw new Error("Unexpected bili response");
+        if (endpoint === "health" && res.statusCode === 503) throw starting;
+        if (res.statusCode !== 200) throw invalid;
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of res) {
           size += chunk.length;
-          if (size > (endpoint === "health" ? 64 * 1024 : 4 * 1024 * 1024)) throw new Error("Response too large");
+          if (size > (endpoint === "health" ? 64 * 1024 : 4 * 1024 * 1024)) throw invalid;
           chunks.push(chunk);
         }
         resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch (error) {
         res.destroy();
-        reject(error);
+        reject(error instanceof SyntaxError ? invalid : error);
       }
     });
     req.on("error", reject);
@@ -58,11 +63,54 @@ const healthSchema = z.object({
   instanceId: z.string().min(1).max(256),
 });
 
+type HealthResult = z.infer<typeof healthSchema> | {
+  ok: false;
+  kind: "timeout" | "refused" | "aborted" | "starting" | "invalid" | "network";
+};
+
+async function readHealth(baseUrl: string, signal?: AbortSignal) {
+  const data = await read(baseUrl, "health", signal);
+  if (data && typeof data === "object" && "starting" in data && data.starting === true) throw starting;
+  const parsed = healthSchema.safeParse(data);
+  if (!parsed.success) throw invalid;
+  return parsed.data;
+}
+
+function withTimeout(timeoutMs: number, signal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
+export async function probeHealth(baseUrl: string, timeoutMs: number, signal?: AbortSignal): Promise<HealthResult> {
+  if (signal?.aborted) return { ok: false, kind: "aborted" };
+  if (timeoutMs <= 0) return { ok: false, kind: "timeout" };
+  try {
+    return await readHealth(baseUrl, withTimeout(timeoutMs, signal));
+  } catch (error) {
+    if (signal?.aborted) return { ok: false, kind: "aborted" };
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ABORT_ERR" || code === "ETIMEDOUT") return { ok: false, kind: "timeout" };
+    if (code === "ECONNREFUSED") return { ok: false, kind: "refused" };
+    if (error === starting) return { ok: false, kind: "starting" };
+    if (error === invalid) return { ok: false, kind: "invalid" };
+    return { ok: false, kind: "network" };
+  }
+}
+
+export async function readInFlight(baseUrl: string, timeoutMs: number, signal?: AbortSignal): Promise<number | null> {
+  if (signal?.aborted || timeoutMs <= 0) return null;
+  try {
+    const data = await read(baseUrl, "status", withTimeout(timeoutMs, signal));
+    return statusSchema.parse(data).inFlight;
+  } catch {
+    // Unknown activity must never be interpreted as an idle proxy.
+    return null;
+  }
+}
+
 export async function health(baseUrl: string, signal?: AbortSignal) {
-  const deadline = AbortSignal.timeout(900);
-  return read(baseUrl, "health", signal ? AbortSignal.any([signal, deadline]) : deadline)
-    .then((v) => healthSchema.parse(v))
-    .catch(() => null);
+  // An explicit signal owns the deadline. Panel reads use the bounded RPC default.
+  return readHealth(baseUrl, signal).catch(() => null);
 }
 
 // undefined requests the host overview. null means an agent has no persisted ID yet.

@@ -66,10 +66,22 @@ For **Context windows**, an example is `{"gemini-4-neon-xhigh":1048576}`. For **
 ## Operation and privacy
 
 - For Antigravity interactive create, resume, import and refresh, `agent.open.before` injects `CLOUD_CODE_URL=http://127.0.0.1:<port>/bili/<HTTPS-origin>` once healthy. Both bypass variables merge process, provider and request lists with `127.0.0.1,localhost,::1`. The original version check and ACP arguments remain intact.
-- The plugin checks process ownership, retries unexpected exits with backoff and enables bili's parent watchdog. Manual stop pauses recovery. Reload, disable and removal release the managed child. **Fail-open applies at session open only.** Wait for active turns to finish before changing or stopping the proxy.
+- **`failOpen` applies only at session open.** It cannot rescue requests already in progress. External proxy controls are read-only.
 - The panel polls `/__bili/health`, `/__bili/stats` and `/__bili/cache-report` every five seconds while mounted. It matches the exact ACP conversation, Codex thread or Claude session ID. Overview shows the five most recent sessions plus tunnel, unknown path and conflict counts. Statistics may reappear only after a new request following a restart.
 - Local health cannot verify Google connectivity. Check upstream access, sign-in and `paseo plugin logs paseo-billion-context` for failures. The Web UI button opens `/__bili/` on loopback and assumes the client runs on the daemon host.
 - The plugin reads proxy and provider environment settings and, for the corresponding CLI, Codex `config.toml` or Claude Code `settings.json`. Local bili processes full model traffic, forwards prompts and tool results to the selected upstream and stores sessions on the daemon host. The plugin leaves those files under bili's control. Panel RPCs return selected metrics and IDs, excluding prompts, titles, raw reports and proxy credentials. Protect the host and its local Web UI.
+
+### Managed proxy recovery and troubleshooting
+
+- By default, health probes time out after 6 s and run on a 10 s timer. Only consecutive scheduled failures count toward recovery. After at least three failures and 60 s of startup grace, the plugin rechecks health and activity before stopping its child. Recovery also requires at least 180 s of continuously confirmed idle time or 360 s without evidence of activity. Unknown activity breaks the idle streak. `inFlight > 0` resets both timers.
+- Check plugin logs for `busy` (work in progress), `backoff` (unexpected exit or stall, exponential retry from 1 to 30 s) or `cooldown` (after five automatic restarts within five minutes, wait five minutes before retrying).
+- Manual stop pauses recovery until Start. Stop and Restart allow up to 5 s to drain, then up to 12 s after SIGTERM before SIGKILL. Restart waits for the old child to exit before launching another. Paseo allows about 2 s for unload, so the plugin skips draining and may force termination. Requests can be interrupted and exit may still be pending.
+
+### Safe updates and rollback
+
+1. **Wait until all production Agents have stopped inference.** Back up settings and record the port. Stop the managed proxy in `/bili` and confirm the child has exited.
+2. Update or reload the plugin. Start the proxy if needed. Verify the same port and healthy status before resuming. Automatic ports can change on reload. Reopen affected sessions if the port changes.
+3. To roll back, repeat the shutdown steps, restore the previous plugin and settings, then verify again. Keep the database intact. **v0.2.5 may mistakenly terminate a busy proxy.**
 
 ## Develop
 

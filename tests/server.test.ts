@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
@@ -75,9 +78,11 @@ test("ACP conversation identity uses plugin persistence or the older provider ha
 
 async function fixture(t: TestContext) {
   const queries: string[] = [];
+  let healthy = true;
   const server = createServer((req, res) => {
     queries.push(req.url!);
     const endpoint = req.url?.split("?")[0].split("/").pop();
+    if (endpoint === "health" && !healthy) return res.writeHead(500).end("private fixture detail");
     const reply = endpoint === "health" ? { ok: true, version: "0.1.219", pid: process.pid, instanceId: "test" }
       : endpoint === "stats" ? {
           sessions: Array.from({ length: 7 }, (_, n) => ({
@@ -93,7 +98,10 @@ async function fixture(t: TestContext) {
   t.after(() => { server.close(); });
   const address = server.address();
   assert.ok(address && typeof address === "object");
-  return { externalUrl: "http://127.0.0.1:" + address.port, queries };
+  return {
+    externalUrl: "http://127.0.0.1:" + address.port, queries,
+    setHealthy: (value: boolean) => { healthy = value; },
+  };
 }
 
 test("metrics minimize the payload and select a session outside the five most recent", async (t) => {
@@ -119,7 +127,7 @@ test("metrics minimize the payload and select a session outside the five most re
 });
 
 function register(t: TestContext, initial: Settings, stall = false) {
-  type Hook = (payload: { request: PluginSessionOpenRequest }, context: unknown) =>
+  type Hook = (payload: unknown, context: unknown) =>
     Promise<PluginSessionOpenRequest | undefined>;
   const hooks = new Map<string, Hook>();
   type Handler = (input: unknown, context: unknown) => Promise<unknown>;
@@ -137,7 +145,9 @@ function register(t: TestContext, initial: Settings, stall = false) {
     handle: (contract: { name: string }, handler: Handler) =>
       rpc.set(contract.name, handler),
   } as unknown as PluginServerContext);
-  t.after(close);
+  let closing: Promise<void> | undefined;
+  const dispose = () => closing ??= close();
+  t.after(dispose);
   const context = {
     paseo: {
       config: { get: async () => ({ config: { providers: { antigravity: { env: { NO_PROXY: "service" } } } } }) },
@@ -148,6 +158,8 @@ function register(t: TestContext, initial: Settings, stall = false) {
   };
   return {
     open: (input: PluginSessionOpenRequest) => hooks.get("agent.open.before")!({ request: input }, context),
+    closeAgent: () => hooks.get("agent.close.after")!({ agent: { id: "a" } }, context),
+    dispose,
     status: async () => statusRpc.output.parse(await rpc.get(statusRpc.name)!({ agentId: "a" }, context)),
     configure: (values: Settings) => change({ status: "ready", values }),
     context,
@@ -176,7 +188,9 @@ test("real hook preserves the request, supports resume, and observes live policy
 });
 
 test("unhealthy proxy fails open by default and blocks only when explicitly configured", async (t) => {
-  const settings = { ...DEFAULT_SETTINGS, mode: "external" as const, externalUrl: "http://127.0.0.1:1" };
+  const { externalUrl, setHealthy } = await fixture(t);
+  setHealthy(false);
+  const settings = { ...DEFAULT_SETTINGS, mode: "external" as const, externalUrl };
   const app = register(t, settings);
   const input = request({ env: { CLOUD_CODE_URL: "original" } });
   assert.equal(await app.open(input), undefined);
@@ -195,10 +209,7 @@ test("stalled settings read cannot overrun the hook deadline", async (t) => {
   assert.equal(await result, undefined);
 });
 
-test("a delayed config response cannot inject an address disabled during startup", async (t) => {
-  const { externalUrl } = await fixture(t);
-  const settings = { ...DEFAULT_SETTINGS, mode: "external" as const, externalUrl };
-  const app = register(t, settings);
+function delayConfig(app: ReturnType<typeof register>) {
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   const get = app.context.paseo.config.get;
@@ -207,18 +218,28 @@ test("a delayed config response cannot inject an address disabled during startup
     await finish.promise;
     return get();
   };
+  return { started: started.promise, finish: finish.resolve };
+}
+
+test("a delayed config response cannot inject an address disabled during startup", async (t) => {
+  const { externalUrl } = await fixture(t);
+  const settings = { ...DEFAULT_SETTINGS, mode: "external" as const, externalUrl };
+  const app = register(t, settings);
+  const { started, finish } = delayConfig(app);
   const result = app.open(request());
-  await started.promise;
+  await started;
   await app.configure({ ...settings, enabled: false });
-  finish.resolve();
+  finish();
   assert.equal(await result, undefined);
   assert.equal((await app.status()).running, false);
 });
 
 test("Codex retains explicit upstream on fail-open without replacing a pre-existing launcher", async (t) => {
+  const { externalUrl, setHealthy } = await fixture(t);
+  setHealthy(false);
   const app = register(t, {
     ...DEFAULT_SETTINGS, codex: true, codexUpstream: "chatgpt",
-    mode: "external", externalUrl: "http://127.0.0.1:1",
+    mode: "external", externalUrl,
   });
   const result = await app.open(request({ provider: "codex" }));
   assert.equal(result?.wrap?.at(-1), 'openai_base_url="https://chatgpt.com/backend-api/codex"');
@@ -226,3 +247,81 @@ test("Codex retains explicit upstream on fail-open without replacing a pre-exist
   assert.equal(await app.open(wrapped), undefined);
   assert.deepEqual(wrapped.wrap, ["/original"]);
 });
+
+test("panel reports a metrics failure without marking the external proxy offline", async (t) => {
+  const { externalUrl, setHealthy } = await fixture(t);
+  const app = register(t, { ...DEFAULT_SETTINGS, mode: "external", externalUrl });
+  assert.equal((await app.status()).running, true);
+  setHealthy(false);
+  const status = await app.status();
+  assert.equal(status.running, true);
+  assert.equal(status.baseUrl, externalUrl);
+  assert.equal(status.error, "bili health check failed");
+  assert.ok(!JSON.stringify(status).includes("private fixture detail"));
+  setHealthy(true);
+  assert.equal((await app.status()).error, null);
+});
+
+test("configured Codex uses the original Magpie endpoint and leaves it untouched on failure", async (t) => {
+  const { externalUrl, setHealthy } = await fixture(t);
+  const settings = { ...DEFAULT_SETTINGS, codex: true, mode: "external" as const, externalUrl };
+  const home = await mkdtemp(join(tmpdir(), "codex-fixture-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const target = "https://magpie.example/v1";
+  await writeFile(join(home, "config.toml"), 'openai_base_url = "' + target + '"\n');
+  const input = request({ provider: "codex", env: { CODEX_HOME: home, OPENAI_BASE_URL: "https://other.example/v1" } });
+  const app = register(t, settings);
+  const result = await app.open(input);
+  assert.equal(result?.wrap?.at(-1), 'openai_base_url="' + externalUrl + '/bili/' + target + '"');
+  setHealthy(false);
+  const offline = register(t, settings);
+  assert.equal(await offline.open(input), undefined);
+  assert.equal(input.wrap, undefined);
+  assert.equal(input.env.NO_PROXY, undefined);
+});
+
+for (const change of ["settings", "agent close", "plugin disposal"]) {
+  test("pending Codex opens cannot inject or fall back after " + change, { timeout: 4000 }, async (t) => {
+    const { externalUrl } = await fixture(t);
+    const settings = {
+      ...DEFAULT_SETTINGS, mode: "external" as const, externalUrl,
+      codex: true, codexUpstream: "chatgpt" as const,
+    };
+    const app = register(t, settings);
+    const { started, finish } = delayConfig(app);
+    const input = request({ provider: "codex" });
+    const result = app.open(input);
+    await started;
+    if (change === "settings") await app.configure({ ...settings, codexUpstream: "api" });
+    if (change === "agent close") await app.closeAgent();
+    if (change === "plugin disposal") await app.dispose();
+    assert.equal(await result, undefined);
+    finish();
+    assert.equal(input.wrap, undefined);
+    if (change !== "plugin disposal") assert.equal((await app.status()).route, "unknown");
+  });
+}
+
+for (const failOpen of [true, false]) {
+  test("the shared 8s hook deadline bounds host config with failOpen=" + failOpen, async (t) => {
+    const { externalUrl } = await fixture(t);
+    const app = register(t, { ...DEFAULT_SETTINGS, mode: "external", externalUrl, failOpen });
+    assert.equal((await app.status()).running, true);
+    const { started, finish } = delayConfig(app);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const input = request();
+    let settled = false;
+    const result = app.open(input).finally(() => { settled = true; });
+    await started;
+    t.mock.timers.tick(7999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    t.mock.timers.tick(1);
+    if (failOpen) assert.equal(await result, undefined);
+    else await assert.rejects(result, /Billion Context is unavailable/);
+    t.mock.timers.reset();
+    finish();
+    assert.equal((await app.status()).route, "failed");
+    assert.equal(input.env.CLOUD_CODE_URL, undefined);
+  });
+}
