@@ -18,7 +18,11 @@ The screenshots use sample data. Actual usage and cache hit rates vary by sessio
 
 Requires Paseo 0.21.2 or later and a separate copy of billion-context (`bili`) on the daemon host. Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires Node.js 22.18 or later. Run the following on the **daemon host**.
 
-Windows validation is pending. The plugin launches native `.exe` files directly and resolves standard npm shims to their entry points. Custom scripts may fail to launch without a fallback. Automatic proxy detection reads environment variables on all platforms and checks system proxy settings only on macOS.
+**Windows requires plugin 0.2.8 or later.** Tests on Windows 11 with Paseo 0.21.5 and Node.js 26.13 confirmed managed proxy startup, a single running instance after plugin reload with the old process gone, the Codex `app-server` handshake and Claude Code argument forwarding. Tests with the actual `codex.exe` and a local mock upstream also verified tool injection and response handling. Windows testing did not cover live model replies or `agy`. Graceful shutdown via POSIX signals is not guaranteed on Windows.
+
+Codex and Claude Code are off by default. Enable each as needed in plugin settings. If you use a custom gateway, set Codex to follow its existing upstream configuration when first enabling it. Leave your login credentials and API keys unchanged.
+
+The plugin launches native `.exe` files directly and resolves standard npm shims to their entry points. Custom scripts may fail to launch without a fallback. Automatic proxy detection reads environment variables on all platforms and checks system proxy settings only on macOS.
 
 Follow the guide to install and verify the fork. Alternatively, install upstream bili globally with `npm install -g billion-context@0.1.219` and check `bili --version`. Then install the plugin.
 
@@ -79,7 +83,7 @@ For **Context windows**, an example is `{"gemini-4-neon-xhigh":1048576}`. For **
 
 - By default, health probes time out after 6 s and run on a 10 s timer. Only consecutive scheduled failures count toward recovery. After at least three failures and 60 s of startup grace, the plugin rechecks health and activity before stopping its child. Recovery also requires at least 180 s of continuously confirmed idle time or 360 s without evidence of activity. Unknown activity breaks the idle streak. `inFlight > 0` resets both timers.
 - Check plugin logs for `busy` (work in progress), `backoff` (unexpected exit or stall, exponential retry from 1 to 30 s) or `cooldown` (after five automatic restarts within five minutes, wait five minutes before retrying).
-- Manual stop pauses recovery until Start. Stop and Restart allow up to 5 s to drain, then up to 12 s after SIGTERM before SIGKILL. Restart waits for the old child to exit before launching another. Paseo allows about 2 s for unload, so the plugin skips draining and may force termination. Requests can be interrupted and exit may still be pending.
+- Manual stop pauses recovery until Start. Stop and Restart allow up to 5 s to drain. On POSIX systems, the plugin then waits up to 12 s after SIGTERM before sending SIGKILL. Restart waits for the old child to exit before launching another. Paseo allows about 2 s for unload, so the plugin skips draining and may force termination. Requests can be interrupted and exit may still be pending.
 
 ### Safe updates and rollback
 

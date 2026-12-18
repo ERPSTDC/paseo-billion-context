@@ -176,6 +176,17 @@ test("Codex Windows wrap preserves app-server argv, configured routing, MCP and 
   assert.deepEqual(run(direct, "app-server"), ["app-server", "-c", 'openai_base_url="https://api.openai.com/v1"']);
 });
 
+test("Claude Windows settings match mixed-case endpoints and cloud transport switches", () => {
+  const settings = JSON.stringify({ env: { Anthropic_Base_Url: "https://mixed.example" } });
+  const wrap = wrapForWindows(() => claudeLaunch(base, { ANTHROPIC_BASE_URL: "https://other.example" }, settings));
+  assert.equal(wrap.at(-1), base + "/bili/https://mixed.example");
+  for (const key of ["Claude_Code_Use_Bedrock", "claude_code_USE_Vertex", "Claude_CODE_use_foundry"]) {
+    for (const env of [{ [key]: "1" }, { [key]: "true", [key.toUpperCase()]: "0" }]) {
+      assert.throws(() => onWindows(() => claudeLaunch(base, {}, JSON.stringify({ env }))), /Unsupported Claude transport/);
+    }
+  }
+});
+
 test("Claude Windows wrap preserves SDK JSON and defers to existing settings overrides", () => {
   const wrap = wrapForWindows(() => claudeLaunch(base, {}, JSON.stringify({
     env: { ANTHROPIC_BASE_URL: "https://messages.example", PRIVATE: "never-forward" },
@@ -189,6 +200,8 @@ test("Claude Windows wrap preserves SDK JSON and defers to existing settings ove
   for (const original of [
     ["--settings", "配置 1.json"], ["--settings=file.json"],
     ["--settings", '{"env":{"ANTHROPIC_BASE_URL":"https://existing.example"}}'],
+    ["--mcp-config", json, "--settings", ' { "env": { "TEST": "ok", "Anthropic_Base_URL": "https://mixed.example" } } '],
+    ["--settings", '{"env":{"ANTHROPIC_BASE_URL":"","anthropic_base_url":"https://existing.example"}}'],
   ]) assert.deepEqual(run(wrap, ...original), original);
 });
 

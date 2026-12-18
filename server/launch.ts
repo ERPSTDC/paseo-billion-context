@@ -80,7 +80,7 @@ export function codexLaunch(
 // The SDK can already supply --settings, for instance when it enables fast
 // mode. Preserve that JSON, including any hook restrictions, on both platforms.
 const claudeSettings = String.raw`
-function mergeSettings(args, url) {
+function mergeSettings(args, url, windows = false) {
   const index = args.indexOf("--settings");
   if (args.some(arg => arg.startsWith("--settings="))) return;
   let settings = {};
@@ -90,6 +90,8 @@ function mergeSettings(args, url) {
     if (!value?.trim().startsWith("{")) return;
     try { settings = JSON.parse(value); } catch { return; }
     if (settings.env?.ANTHROPIC_BASE_URL) return;
+    if (windows && Object.entries(settings.env ?? {}).some(([key, value]) =>
+      key.toUpperCase() === "ANTHROPIC_BASE_URL" && value)) return;
   }
   settings.env = { ...settings.env, ANTHROPIC_BASE_URL: url };
   if (index === -1) args.push("--settings", JSON.stringify(settings));
@@ -113,7 +115,7 @@ if (provider === "codex") {
   args.push("-c", option);
   if (disableMcp === "1") args.push("-c", "mcp_servers.bili.enabled=false");
 } else {
-  mergeSettings(args, option);
+  mergeSettings(args, option, true);
 }
 ${windowsSpawn}
 `;
@@ -125,12 +127,23 @@ function windowsWrap(provider: "codex" | "claude", option: string, disableMcp = 
 export function claudeLaunch(base: string, env: Env, settings: string): PluginLaunchWrap {
   const config = settings.trim() ? JSON.parse(settings) : {};
   const user = config.env ?? {};
+  const windows = process.platform === "win32";
+  const values = (key: string) => {
+    if (windows) {
+      // Check every spelling so a second key cannot hide an enabled transport.
+      const names = Object.keys(user).filter(name => name.toUpperCase() === key);
+      if (names.length) return names.map(name => user[name]);
+    }
+    return [user[key]];
+  };
   for (const key of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]) {
-    if (["1", "true"].includes(user[key] ?? env[key])) throw new Error("Unsupported Claude transport");
+    if (values(key).some(value => ["1", "true"].includes(value ?? env[key]))) {
+      throw new Error("Unsupported Claude transport");
+    }
   }
-  const target = user.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
+  const target = values("ANTHROPIC_BASE_URL").at(-1) || env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
   const url = rewrite(base, target);
-  if (process.platform === "win32") return windowsWrap("claude", url);
+  if (windows) return windowsWrap("claude", url);
   return ["/usr/bin/env", "node", "--input-type=commonjs", "-e", claudeExec, "--", url];
 }
 

@@ -8,7 +8,11 @@ Chat shows separate collapsible notices for compressed block lists, search resul
 
 The plugin starts one shared process on the daemon host by default. You can point it to an existing trusted HTTP proxy running `bili` on loopback instead.
 
-You need Paseo 0.21.2 or later, a separate copy of [billion-context](https://github.com/ranxianglei/billion-context) on the daemon host and a signed-in CLI. The tested macOS setup used `bili` 0.1.219 and `agy` 1.5.30. Codex and Claude Code routing requires macOS or Linux with Node.js 22.18 or later.
+You need Paseo 0.21.2 or later, a separate copy of [billion-context](https://github.com/ranxianglei/billion-context) on the daemon host and a signed-in CLI. The tested macOS setup used `bili` 0.1.219 and `agy` 1.5.30. Codex and Claude Code routing requires Node.js 22.18 or later.
+
+**Windows requires plugin 0.2.8 or later.** Tests on Windows 11 with Paseo 0.21.5 and Node.js 26.13 confirmed managed proxy startup, a single running instance after plugin reload with the old process gone, the Codex `app-server` handshake and Claude Code argument forwarding. Tests with the actual `codex.exe` and a local mock upstream also verified tool injection and response handling. Windows testing did not cover live model replies or `agy`. Graceful shutdown via POSIX signals is not guaranteed on Windows.
+
+If you use a custom gateway, set Codex to follow its existing upstream configuration when first enabling it. Leave your login credentials and API keys unchanged.
 
 - **Antigravity** is on by default and uses Google Cloud Code unless you change the origin.
 - **Codex** is off by default. It supports the built-in OpenAI provider and reads `config.toml` and environment variables for routing. You can select ChatGPT or the OpenAI API explicitly.

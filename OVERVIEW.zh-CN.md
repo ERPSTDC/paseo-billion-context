@@ -8,7 +8,11 @@ Billion Context 通过本地 `bili` 代理压缩 Paseo 交互式会话的上下�
 
 插件默认在 daemon 主机上启动一个共享进程，也可连接该主机回环地址上已有的可信 `bili` HTTP 代理。
 
-需要 Paseo 0.21.2 或更高版本，daemon 主机上需另备 [billion-context](https://github.com/ranxianglei/billion-context)，并登录所用 CLI。macOS 验证环境使用 `bili` 0.1.219 和 `agy` 1.5.30。Codex 和 Claude Code 接入要求 macOS 或 Linux，且 Node.js 版本至少为 22.18。
+需要 Paseo 0.21.2 或更高版本，daemon 主机上需另备 [billion-context](https://github.com/ranxianglei/billion-context)，并登录所用 CLI。macOS 验证环境使用 `bili` 0.1.219 和 `agy` 1.5.30。Codex 和 Claude Code 接入需要 Node.js 22.18 或更高版本。
+
+**Windows 需插件 0.2.8 或更高版本。** 在 Windows 11、Paseo 0.21.5 和 Node.js 26.13 上已实测托管代理启动、插件重载后旧进程退出且仅保留一个实例、Codex `app-server` 握手和 Claude Code 参数透传。另用真实 `codex.exe` 连接本地模拟上游，验证了工具注入和回复流程。未在 Windows 上验证真实模型回答或 `agy`。Windows 不保证通过 POSIX 信号优雅退出。
+
+首次启用 Codex 时，若使用自定义中转，上游请选择「跟随配置」。保留现有登录凭据和 API 密钥，无需改写。
 
 - **Antigravity** 默认开启，上游默认为 Google Cloud Code，可更改源站。
 - **Codex** 默认关闭。仅支持内置 OpenAI provider，默认从 `config.toml` 和环境变量读取路由配置，也可指定 ChatGPT 或 OpenAI API。
