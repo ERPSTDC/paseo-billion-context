@@ -16,18 +16,21 @@
 
 ## 安装
 
-需要 Paseo ≥ 0.21.2。在 **Paseo daemon 所在主机** 上单独准备 billion-context（`bili`）。已在 macOS 上使用 Paseo 0.21.2、`agy` 1.5.30 和 `bili` 0.1.219 验证。Codex 和 Claude Code 接入适用于 macOS / Linux，主机需要 Node.js ≥ 22.18。先确认所用 CLI 已登录且能在 Paseo 中正常运行。
+**[安装 kogekiplay/billion-context 兼容版](https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.zh-CN.md)** · 可选社区版，可与原版共存。
+
+需要 Paseo ≥ 0.21.2。在 **Paseo daemon 所在主机** 上单独准备 billion-context（`bili`）。已在 macOS 上使用 Paseo 0.21.2、`agy` 1.5.30 和 `bili` 0.1.219 验证。Codex 和 Claude Code 接入需要主机安装 Node.js ≥ 22.18。先确认所用 CLI 已登录且能在 Paseo 中正常运行。
+
+Windows 实机验收尚未完成。插件可直接启动原生 `.exe`，也可解析标准 npm 启动脚本对应的入口。自定义脚本可能启动失败，不保证自动回退。自动代理检测在各平台读取环境变量，仅在 macOS 额外读取系统代理设置。
+
+兼容版请按指南安装并验证。也可选择上游原版，用 `npm install -g billion-context@0.1.219` 全局安装，再运行 `bili --version`。选好版本后安装插件。
 
 ```sh
-# 已安装 bili 时可跳过第一行
-npm install -g billion-context@0.1.219
-bili --version
 agy --version  # 或 codex --version、claude --version
 paseo plugin install git:kogekiplay/paseo-billion-context
 ```
 
 1. 在 Paseo 客户端允许加载 **Billion Context**。插件代码在主机与客户端运行，仅安装可信来源。
-2. 打开「设置 → 插件 → Billion Context → 概览」，确认显示「运行中」，检查上游代理来源。若找不到 `bili`，在设置中填入 `command -v bili` 输出的绝对路径。
+2. 打开「设置 → 插件 → Billion Context → 概览」，确认显示「运行中」，检查上游代理来源。使用兼容版时，将指南中打印的绝对路径填入「bili 程序」。
 3. 在「接入范围」启用需要的类型。新建对应会话，发送「请调用内置 acp_status，报告上下文窗口和压缩块数」。再输入 `/bili`，或在命令中心选择「上下文压缩」。
 4. 新会话压缩块为 0 属正常现象。`acp_status` 查询状态，`bili` 会随对话增长按自身策略提供压缩。首次请求可能没有缓存样本，面板显示「—」。
 

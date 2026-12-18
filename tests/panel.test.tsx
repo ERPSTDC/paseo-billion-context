@@ -18,7 +18,13 @@ const bundle = buildSync({
 
 // Load the same client entry point Paseo loads. Use the SDK's real RPC validators,
 // translations and React hooks, replacing the platform's native controls with test nodes.
-async function render(t: TestContext, id: string, locale: string, mode: Status["mode"] = "managed") {
+async function render(
+  t: TestContext,
+  id: string,
+  locale: string,
+  mode: Status["mode"] = "managed",
+  options: { failExternalUrl?: boolean } = {},
+) {
   const current = {
     id: "first", model: "gemini-4-neon", contextTokens: 2500, contextWindow: 10000,
     requests: 4, cachedTokens: 1800, blocks: 2, lastSeen: "", cacheHitPct: 72,
@@ -31,16 +37,28 @@ async function render(t: TestContext, id: string, locale: string, mode: Status["
     failOpen: true, error: null,
   };
   const actions: unknown[] = [];
+  const errors: string[] = [];
   const state = {
     status: "ready", revision: "v1", values: DEFAULT_SETTINGS, saving: false,
     save: async (...args: unknown[]) => { actions.push(args); return true; },
   };
   const sdk = {
     ...client, useAgent: () => "antigravity", useSettings: () => state,
-    openExternalUrl: async (url: string) => { actions.push(url); },
+    openExternalUrl: async (url: string) => {
+      if (options.failExternalUrl) throw new Error("blocked");
+      actions.push(url);
+    },
   };
   const runtime = new PluginTranslationRuntime({ getLocale: () => locale, subscribe: () => () => {} });
-  const ui = new Proxy({ useToast: () => ({ show() {}, error: assert.fail }) }, {
+  const ui = new Proxy({
+    useToast: () => ({
+      show() {},
+      error: (message: string) => {
+        if (!options.failExternalUrl) assert.fail(message);
+        errors.push(message);
+      },
+    }),
+  }, {
     get: (target, key) => Reflect.get(target, key) ?? key,
   });
   const load = (name: string) => {
@@ -103,7 +121,7 @@ async function render(t: TestContext, id: string, locale: string, mode: Status["
     runtime.dispose();
   });
   return {
-    actions, status,
+    actions, errors, status,
     field: (label: string) => tree.root.findByProps({ label }).props,
     press: (accessibilityLabel: string) => act(async () => tree.root.findByProps({ accessibilityLabel }).props.onPress()),
     text: () => JSON.stringify(tree.toJSON()),
@@ -189,4 +207,48 @@ test("provider controls opt in independently and save the native Codex route", a
   await act(() => field("Codex 上游").onValueChange("chatgpt"));
   await act(async () => field("应用更改").onPress());
   assert.deepEqual(actions[0], [{ ...DEFAULT_SETTINGS, codex: true, claude: true, codexUpstream: "chatgpt" }, "v1"]);
+});
+
+test("settings link to the localized bili fork install guide in both modes without saving and report open failures", async (t) => {
+  const zhUrl = "https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.zh-CN.md";
+  const enUrl = "https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.md";
+
+  const zh = await render(t, "proxy", "zh-CN");
+  const zhFork = zh.field("Bili 兼容版");
+  assert.equal(zhFork.actionLabel, "安装指南");
+  assert.equal(zhFork.hint, "kogekiplay 维护的可选分支，修复 Gemini 并行工具签名丢失和 Codex 中断报错。");
+  assert.equal(zh.field("应用更改").disabled, true);
+  await act(async () => zhFork.onPress());
+  assert.deepEqual(zh.actions, [zhUrl]);
+  assert.equal(zh.field("应用更改").disabled, true);
+  await act(() => zh.field("运行模式").onValueChange("external"));
+  await act(async () => zh.field("Bili 兼容版").onPress());
+  assert.deepEqual(zh.actions, [zhUrl, zhUrl]);
+
+  const en = await render(t, "proxy", "en");
+  const enFork = en.field("Bili fork");
+  assert.equal(enFork.actionLabel, "Install guide");
+  assert.match(enFork.hint, /kogekiplay.*Gemini.*Codex/);
+  assert.doesNotMatch(enFork.hint, /official|automatically/i);
+  assert.equal(en.field("Apply changes").disabled, true);
+  await act(async () => enFork.onPress());
+  assert.deepEqual(en.actions, [enUrl]);
+  assert.equal(en.field("Apply changes").disabled, true);
+  await act(() => en.field("Mode").onValueChange("external"));
+  await act(async () => en.field("Bili fork").onPress());
+  assert.deepEqual(en.actions, [enUrl, enUrl]);
+
+  const fallback = await render(t, "proxy", "ja");
+  await act(async () => fallback.field("Bili fork").onPress());
+  assert.deepEqual(fallback.actions, [enUrl]);
+
+  const zhFailed = await render(t, "proxy", "zh-CN", "managed", { failExternalUrl: true });
+  await act(async () => zhFailed.field("Bili 兼容版").onPress());
+  assert.deepEqual(zhFailed.actions, []);
+  assert.deepEqual(zhFailed.errors, ["无法打开安装指南。"]);
+
+  const enFailed = await render(t, "proxy", "en", "managed", { failExternalUrl: true });
+  await act(async () => enFailed.field("Bili fork").onPress());
+  assert.deepEqual(enFailed.actions, []);
+  assert.deepEqual(enFailed.errors, ["Could not open the install guide."]);
 });

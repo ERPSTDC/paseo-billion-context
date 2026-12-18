@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { View } from "react-native";
-import { useSettings, useTranslation, type SettingsState } from "@getpaseo/plugin/client";
+import { openExternalUrl, useSettings, useTranslation, type SettingsState } from "@getpaseo/plugin/client";
 import {
   Loading, SettingsAction, SettingsCard, SettingsInput,
   SettingsSection, SettingsSelect, SettingsSwitch, useToast,
@@ -10,6 +10,9 @@ import { messages } from "./messages.ts";
 
 type Ready = Extract<SettingsState<typeof settingsSchema>, { status: "ready" }>;
 type Draft = Omit<Settings, "port"> & { port: string };
+
+const BILI_FORK_GUIDE_ZH_URL = "https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.zh-CN.md";
+const BILI_FORK_GUIDE_EN_URL = "https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.md";
 
 export function SettingsScreen() {
   const { t } = useTranslation(messages);
@@ -30,7 +33,7 @@ export function SettingsScreen() {
 }
 
 function Form({ state }: { state: Ready }) {
-  const { t } = useTranslation(messages);
+  const { t, locale } = useTranslation(messages);
   const toast = useToast();
   const [draft, setDraft] = useState<Draft>({ ...state.values, port: String(state.values.port) });
   const change = <K extends keyof Draft>(key: K) =>
@@ -61,6 +64,10 @@ function Form({ state }: { state: Ready }) {
   const save = async () => {
     if (!parsed.success || state.saving || !changed) return;
     if (await state.save(parsed.data, state.revision)) toast.show(t("saved"), { variant: "success" });
+  };
+  const openForkGuide = () => {
+    const url = locale.toLowerCase() === "zh-cn" ? BILI_FORK_GUIDE_ZH_URL : BILI_FORK_GUIDE_EN_URL;
+    void openExternalUrl(url).catch(() => toast.error(t("biliForkError")));
   };
 
   return (
@@ -99,6 +106,8 @@ function Form({ state }: { state: Ready }) {
             onValueChange={change("mode")} />
           {!managed && input("externalUrl", t("externalUrlHint"))}
           {managed && input("binary", t("binaryHint"))}
+          <SettingsAction label={t("biliFork")} hint={t("biliForkHint")} actionLabel={t("biliForkAction")}
+            onPress={openForkGuide} />
           {managed && input("port", t("portHint"))}
           {managed && (
             <SettingsSelect label={t("upstreamMode")} value={draft.upstreamMode} disabled={state.saving}

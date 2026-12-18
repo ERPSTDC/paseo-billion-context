@@ -1,5 +1,7 @@
 Billion Context routes interactive Paseo sessions through a local `bili` proxy for context compression. Type `/bili` to see context usage, compressed blocks and cache hits. History playback skips the proxy.
 
+**[Install the kogekiplay/billion-context compatibility fork](https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.md)** · This optional community build can coexist with upstream bili.
+
 The standalone, collapsible `acp_status` overview shows input usage and local estimates in separate columns and expands to show the context breakdown, compressed blocks, compressible ranges and original text.
 
 Chat shows separate collapsible notices for compressed block lists, search results from summaries and original text, and block expansions. Compression notices identify which messages were kept. They also show which ranges were skipped because of invalid references, overlap with another range, or content that was already compressed. When compression fails because a message ID is no longer valid, chat collapses the error only if it recognizes it as a standalone notice. Expand the notice to see the invalid IDs, the reason for the failure, and a suggestion to use `acp_status` to check which ranges are currently eligible for compression. If Gemini reports a missing `thought_signature`, the notice suggests how to recover. Notices support English and Simplified Chinese and let you view the original text.

@@ -14,16 +14,20 @@ The screenshots use sample data. Actual usage and cache hit rates vary by sessio
 
 ## Install
 
-Requires Paseo 0.21.2 or later and a separate copy of billion-context (`bili`) on the daemon host. Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires macOS or Linux and Node.js 22.18 or later. Run the following on the **daemon host**. Skip the first line if bili is already installed.
+**[Install the kogekiplay/billion-context compatibility fork](https://github.com/kogekiplay/paseo-billion-context/blob/main/docs/install-bili.md)** · This optional community build can coexist with upstream bili.
+
+Requires Paseo 0.21.2 or later and a separate copy of billion-context (`bili`) on the daemon host. Tested on macOS with Paseo 0.21.2, `agy` 1.5.30 and `bili` 0.1.219. Sign in to your CLI first and verify it works in Paseo. Codex and Claude Code integration requires Node.js 22.18 or later. Run the following on the **daemon host**.
+
+Windows validation is pending. The plugin launches native `.exe` files directly and resolves standard npm shims to their entry points. Custom scripts may fail to launch without a fallback. Automatic proxy detection reads environment variables on all platforms and checks system proxy settings only on macOS.
+
+Follow the guide to install and verify the fork. Alternatively, install upstream bili globally with `npm install -g billion-context@0.1.219` and check `bili --version`. Then install the plugin.
 
 ```sh
-npm install -g billion-context@0.1.219
-bili --version
 agy --version  # or codex --version, claude --version
 paseo plugin install git:kogekiplay/paseo-billion-context
 ```
 
-Allow **Billion Context** in your Paseo client. Only install trusted plugins as their code runs on the host and client. In **Settings → Plugins → Billion Context → Overview**, verify that the proxy is online and check the upstream source. If the program cannot be found, set the executable to the absolute path printed by `command -v bili`.
+Allow **Billion Context** in your Paseo client. Only install trusted plugins as their code runs on the host and client. In **Settings → Plugins → Billion Context → Overview**, verify that the proxy is online and check the upstream source. For the fork, set **bili executable** to the absolute path printed by the guide.
 
 Open a new session for an enabled provider. Ask the model to call `acp_status` and report the window and compressed block count. Type `/bili` or choose **Context compression** in the command center. Zero blocks are normal in a short conversation. A status query inspects the session. Compression follows bili's own policy. An empty cache sample displays as a dash.
 

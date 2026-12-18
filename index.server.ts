@@ -91,12 +91,17 @@ export default function contribute(server: PluginServerContext) {
       if (pending.has(open)) routes.set(request.agentId, "failed");
       if (!settings.failOpen) throw new Error("Billion Context is unavailable. Check the proxy settings.");
       if (!pending.has(open)) return;
-      if (request.provider === "codex" && settings.codexUpstream !== "configured"
-          && !request.wrap && process.platform !== "win32") {
+      if (request.provider === "codex" && settings.codexUpstream !== "configured" && !request.wrap) {
         // Explicit native routing must not silently fall back to a configured
         // gateway when the local proxy is stopped.
-        console.warn("Billion Context unavailable. Opening Codex directly on the selected upstream.");
-        return { ...request, wrap: directCodex(settings.codexUpstream) };
+        try {
+          const wrap = directCodex(settings.codexUpstream);
+          console.warn("Billion Context unavailable. Opening Codex directly on the selected upstream.");
+          return { ...request, wrap };
+        } catch {
+          console.warn("Billion Context cannot select the Codex upstream without Node. Using the original configuration.");
+          return;
+        }
       }
       console.warn("Billion Context unavailable. Opening the session with its original configuration.");
     } finally {

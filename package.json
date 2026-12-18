@@ -1,6 +1,6 @@
 {
   "name": "paseo-billion-context",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,6 +12,7 @@
   "files": [
     "paseo-plugin.json",
     "OVERVIEW*.md",
+    "docs/install-bili*.md",
     "assets/",
     "index.client.tsx",
     "index.server.ts",

@@ -7,6 +7,7 @@ import type { Settings } from "../shared/settings.ts";
 import { probeHealth, readInFlight } from "./metrics.ts";
 import { defaults, RestartBudget, Watchdog, type Timing } from "./supervision.ts";
 import { resolveUpstream } from "./upstream.ts";
+import { windowsBili } from "./windows.ts";
 
 const HOST = "127.0.0.1";
 const UNHEALTHY = "bili health check failed";
@@ -348,7 +349,9 @@ export class ProxyManager {
     const baseUrl = `http://${HOST}:${port}`;
     const env = {
       ...process.env,
-      PATH: [process.env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter),
+      ...(process.platform === "win32" ? {} : {
+        PATH: [process.env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter),
+      }),
       BILI_PARENT_PID: String(process.pid),
       BILI_STRICT_PORT: "1",
       BILI_LAUNCHER_LANE: "paseo",
@@ -361,7 +364,9 @@ export class ProxyManager {
     const args = ["start", "--host", HOST, "--port", String(port), "--no-auto-update", "--no-passthrough"];
     let child: ChildProcess;
     try {
-      child = spawn(settings.binary, args, { env, stdio: "ignore", windowsHide: true });
+      // Keep the health PID and our child handle on the same process.
+      const [command, ...prefix] = process.platform === "win32" ? windowsBili(settings.binary) : [settings.binary];
+      child = spawn(command, [...prefix, ...args], { env, stdio: "ignore", shell: false, windowsHide: true });
     } catch {
       throw new Error("Cannot launch bili");
     }

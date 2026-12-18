@@ -3,12 +3,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginLaunchWrap } from "@getpaseo/plugin/server";
 import type { Settings } from "../shared/settings.ts";
+import { windowsNode, windowsSpawn } from "./windows.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-async function readOptional(file: string) {
+async function readOptional(dir: string, file: string) {
+  if (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(dir)) {
+    throw new Error("Unsupported Windows configuration path");
+  }
   try {
-    return await readFile(file, "utf8");
+    return await readFile(join(dir, file), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
@@ -45,9 +49,11 @@ const nativeOrigins = {
 function codexArgs(target: string, disableMcp: boolean): PluginLaunchWrap {
   // Append options to the complete app-server invocation. Pass the URL as
   // positional data, never as shell source.
+  const option = "openai_base_url=" + JSON.stringify(target);
+  if (process.platform === "win32") return windowsWrap("codex", option, disableMcp);
   const script = 'option=$1; shift; exec "$@" -c "$option"'
     + (disableMcp ? " -c mcp_servers.bili.enabled=false" : "");
-  return ["/bin/sh", "-c", script, "paseo-bili", "openai_base_url=" + JSON.stringify(target)];
+  return ["/bin/sh", "-c", script, "paseo-bili", option];
 }
 
 export function directCodex(upstream: keyof typeof nativeOrigins) {
@@ -72,28 +78,49 @@ export function codexLaunch(
 }
 
 // The SDK can already supply --settings, for instance when it enables fast
-// mode. Preserve that JSON, including any hook restrictions. execve keeps the
-// original PID and stdio. No shell evaluates arguments or model endpoints.
+// mode. Preserve that JSON, including any hook restrictions, on both platforms.
+const claudeSettings = String.raw`
+function mergeSettings(args, url) {
+  const index = args.indexOf("--settings");
+  if (args.some(arg => arg.startsWith("--settings="))) return;
+  let settings = {};
+  if (index !== -1) {
+    const value = args[index + 1];
+    // Never move settings file contents (which may contain secrets) into argv.
+    if (!value?.trim().startsWith("{")) return;
+    try { settings = JSON.parse(value); } catch { return; }
+    if (settings.env?.ANTHROPIC_BASE_URL) return;
+  }
+  settings.env = { ...settings.env, ANTHROPIC_BASE_URL: url };
+  if (index === -1) args.push("--settings", JSON.stringify(settings));
+  else args[index + 1] = JSON.stringify(settings);
+}
+`;
+
 const claudeExec = String.raw`
 const [url, executable, ...args] = process.argv.slice(1);
-const index = args.indexOf("--settings");
-const original = () => process.execve(executable, [executable, ...args], process.env);
-if (args.some(arg => arg.startsWith("--settings="))) original();
-let settings = {};
-if (index !== -1) {
-  const value = args[index + 1];
-  if (!value?.trim().startsWith("{")) {
-    // Never move settings file contents (which may contain secrets) into argv.
-    original();
-  }
-  settings = JSON.parse(value);
-  if (settings.env?.ANTHROPIC_BASE_URL) original();
-}
-settings.env = { ...settings.env, ANTHROPIC_BASE_URL: url };
-if (index === -1) args.push("--settings", JSON.stringify(settings));
-else args[index + 1] = JSON.stringify(settings);
+${claudeSettings}
+mergeSettings(args, url);
 process.execve(executable, [executable, ...args], process.env);
 `;
+
+// Paseo appends [command, ...args] after the wrap. All configuration and
+// provider arguments travel as data, including quotes in inline SDK JSON.
+const windowsExec = String.raw`
+const [provider, disableMcp, option, executable, ...args] = process.argv.slice(1);
+${claudeSettings}
+if (provider === "codex") {
+  args.push("-c", option);
+  if (disableMcp === "1") args.push("-c", "mcp_servers.bili.enabled=false");
+} else {
+  mergeSettings(args, option);
+}
+${windowsSpawn}
+`;
+
+function windowsWrap(provider: "codex" | "claude", option: string, disableMcp = false): PluginLaunchWrap {
+  return [windowsNode(), "--input-type=commonjs", "-e", windowsExec, "--", provider, disableMcp ? "1" : "0", option];
+}
 
 export function claudeLaunch(base: string, env: Env, settings: string): PluginLaunchWrap {
   const config = settings.trim() ? JSON.parse(settings) : {};
@@ -102,20 +129,24 @@ export function claudeLaunch(base: string, env: Env, settings: string): PluginLa
     if (["1", "true"].includes(user[key] ?? env[key])) throw new Error("Unsupported Claude transport");
   }
   const target = user.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
-  return ["/usr/bin/env", "node", "--input-type=commonjs", "-e", claudeExec, "--", rewrite(base, target)];
+  const url = rewrite(base, target);
+  if (process.platform === "win32") return windowsWrap("claude", url);
+  return ["/usr/bin/env", "node", "--input-type=commonjs", "-e", claudeExec, "--", url];
 }
 
 export async function cliLaunch(
   provider: string, base: string, env: Env, upstream: Settings["codexUpstream"] = "configured",
 ): Promise<PluginLaunchWrap> {
-  if (process.platform === "win32") throw new Error("Unsupported CLI platform");
-  const home = env.HOME || homedir();
+  if (process.platform === "win32") {
+    env = Object.fromEntries(Object.entries(env).map(([key, value]) => [key.toUpperCase(), value]));
+  }
+  const home = (process.platform === "win32" && env.USERPROFILE) || env.HOME || homedir();
   if (provider === "codex") {
-    const config = await readOptional(join(env.CODEX_HOME || join(home, ".codex"), "config.toml"));
+    const config = await readOptional(env.CODEX_HOME || join(home, ".codex"), "config.toml");
     return codexLaunch(base, env, config, upstream);
   }
   if (provider === "claude") {
-    const config = await readOptional(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json"));
+    const config = await readOptional(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json");
     return claudeLaunch(base, env, config);
   }
   throw new Error("Unsupported provider");
