@@ -10,6 +10,7 @@ import { parseActivityNotice } from "./activity-notice.ts";
 import { parseCompression, type CompressionNotice } from "./compression.ts";
 import { parseFailureNotice } from "./failure-notice.ts";
 import { messages } from "./messages.ts";
+import { parseOverviewNotice } from "./overview-notice.ts";
 import { parseSignatureNotice, type SignatureNotice } from "./signature-notice.ts";
 import { parseStatusNotice, type StatusNotice } from "./status-notice.ts";
 
@@ -24,6 +25,8 @@ export const ACTIVITY_NOTICE_KIND = "activity-notice";
 export const ACTIVITY_NOTICE_VERSION = 1;
 export const FAILURE_NOTICE_KIND = "failure-notice";
 export const FAILURE_NOTICE_VERSION = 1;
+export const OVERVIEW_NOTICE_KIND = "overview-notice";
+export const OVERVIEW_NOTICE_VERSION = 1;
 
 export const transformAcpNotice: PluginTimelineTransformerContribution<"assistant_message">["transform"] = ({
   item,
@@ -80,6 +83,17 @@ export const transformAcpNotice: PluginTimelineTransformerContribution<"assistan
         kind: FAILURE_NOTICE_KIND,
         version: FAILURE_NOTICE_VERSION,
         data: failure,
+      }],
+    };
+  }
+  const overview = parseOverviewNotice(item.text);
+  if (overview) {
+    return {
+      items: [{
+        type: "plugin",
+        kind: OVERVIEW_NOTICE_KIND,
+        version: OVERVIEW_NOTICE_VERSION,
+        data: overview,
       }],
     };
   }

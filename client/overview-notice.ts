@@ -1,0 +1,213 @@
+import { z } from "zod";
+
+const count = z.int().nonnegative();
+const percent = z.int().min(0).max(100);
+const tokens = z.string().regex(/^(?:0|[1-9]\d{0,2}|[1-9]\d{0,12}\.\dK)$/);
+const portion = z.object({ tokens, percent });
+
+export const overviewNoticeSchema = z.object({
+  raw: z.string(),
+  surface: z.string().optional(),
+  tool: portion,
+  text: portion,
+  summaries: portion,
+  top: z.array(z.object({ name: z.string(), percent })).max(3),
+  blocks: z.object({
+    total: count, original: tokens, summary: tokens,
+    rows: z.array(z.object({
+      id: z.string(), tier: z.string(), original: tokens, summary: tokens, count, topic: z.string(),
+    })),
+  }),
+  billed: z.object({
+    input: count, estimated: count.optional(), ratio: z.string().regex(/^\d+\.\d×$/).optional(),
+    ageMinutes: count.optional(), bounded: z.boolean(),
+  }).optional(),
+  analysis: z.object({
+    commits: count.optional(), tokens: z.string().optional(), injects: count.optional(), duration: z.string().optional(),
+  }).optional(),
+  nudge: z.enum(["idle", "active"]).optional(),
+  ranges: z.object({
+    total: count,
+    rows: z.array(z.object({
+      range: z.string(), count, tokens, toolPercent: percent, textPercent: percent, users: count.optional(),
+    })),
+  }).optional(),
+  storage: z.string().optional(),
+  pckOff: z.boolean(),
+});
+
+export type OverviewNotice = z.infer<typeof overviewNoticeSchema>;
+
+const prefix = /^(?:[ \t]*\n)*(?:---(?:[ \t]*\n)+)?(?:📊 \[ACP\] acp_status result:\n)?\[acp-status\]\n/;
+const suffix = "\n[/acp-status]";
+const surfaceLine = /^ACTIVE SURFACE: ((?:pack=[\w.-]+(?: v[\w.-]+)?(?: \| (?=host=)|$))?(?:host=[\w.-]+(?: \d+\.\d+\.\d+(?:[-+][\w.-]+)?(?: \([\w.-]+\))?)?)?)$/;
+const breakdown = /^CONTEXT BREAKDOWN\n  (\S+) tool \((100|[1-9]?\d)%\) \| (\S+) text \((100|[1-9]?\d)%\) \| (\S+) summaries \((100|[1-9]?\d)%\)(?:\n  Top tools: (.+))?$/;
+const blockHeader = /^COMPRESSED BLOCKS — ([1-9]\d{0,15}) active \((\S+) summary, (\S+) original\)(?:\n  Tier usage: (.+))?$/;
+const blockRow = /^  (b[1-9]\d{0,8}) \((T[123])\)  ([\d.K]+)→([\d.K]+)  ([1-9]\d{0,15}) msgs  "(.+)"$/;
+
+function validTiers(line: string, { total, rows }: OverviewNotice["blocks"]): boolean {
+  const parts = line.split(" | ", 4);
+  if (parts.length < 2 || parts.length > 3) return false;
+  let previous = "";
+  let sum = 0;
+  for (const part of parts) {
+    const tier = /^(T[123]): (\S+) \(([1-9]\d{0,15}) blocks\)$/.exec(part);
+    if (!tier || tier[1] <= previous || !tokens.safeParse(tier[2]).success) return false;
+    previous = tier[1];
+    const size = Number(tier[3]);
+    if (rows.filter(row => row.tier === tier[1]).length > size) return false;
+    sum += size;
+  }
+  return sum === total && rows.every(row => line.includes(row.tier));
+}
+
+function parseBlocks(parts: string[]): OverviewNotice["blocks"] | undefined {
+  const section = parts.shift() ?? "";
+  if (section === "COMPRESSED BLOCKS\n  No compressed blocks.") {
+    return { total: 0, original: "0", summary: "0", rows: [] };
+  }
+  const header = blockHeader.exec(section);
+  if (!header) return;
+  const [, size, summary, original, tiers] = header;
+  const total = Number(size);
+  const lines = parts.shift()?.split("\n");
+  if (!lines?.length) return;
+  const rows: OverviewNotice["blocks"]["rows"] = [];
+  const ids = new Set<string>();
+  for (const line of lines) {
+    const match = blockRow.exec(line);
+    if (!match) break;
+    const [, id, tier, original, summary, count, topic] = match;
+    if (!topic.trim() || ids.has(id)) return;
+    ids.add(id);
+    rows.push({ id, tier, original, summary, count: Number(count), topic });
+  }
+  if (!rows.length || rows.length > total) return;
+  const missing = total - rows.length;
+  if (missing) {
+    const footer = `  ... and ${missing} more blocks not shown (scope:"compressed", limit:${total} for full list)`;
+    if (lines.pop() !== footer) return;
+  }
+  if (lines.length !== rows.length) return;
+  const blocks = { total, summary, original, rows };
+  if (tiers ? !validTiers(tiers, blocks) : rows.some(row => row.tier !== rows[0].tier)) return;
+  return blocks;
+}
+
+const noRanges = "Compressible ranges: none offered right now — context growth has not reached the compression-nudge threshold, so nothing is worth folding yet. Continue the task; the live table appears once growth arms the nudge.";
+const rangeRow = /^  (m(\d{5,7})–m(\d{5,7}))  ([1-9]\d{0,15}) msgs  (\S+) \[tool (100|[1-9]?\d)% \| text (100|[1-9]?\d)%\](?: · ([1-9]\d{0,15}) user msg(s?))?$/;
+
+function parseRanges(section: string): OverviewNotice["ranges"] {
+  if (section === noRanges) return { total: 0, rows: [] };
+  const [heading, ...lines] = section.split("\n");
+  const header = /^Compressible ranges \(([1-9]\d{0,15}), oldest first\):$/.exec(heading);
+  if (!header || Number(header[1]) !== lines.length) return;
+  const rows: NonNullable<OverviewNotice["ranges"]>["rows"] = [];
+  for (const line of lines) {
+    const entry = rangeRow.exec(line);
+    if (!entry) return;
+    const [, range, lo, hi, size, tokens, tool, text, users, plural] = entry;
+    const count = Number(size);
+    if (!Number(lo) || count > Number(hi) - Number(lo) + 1 || Number(tool) + Number(text) !== 100) return;
+    if (users && (Number(users) > count || plural !== (users === "1" ? "" : "s"))) return;
+    rows.push({ range, count, tokens, toolPercent: Number(tool), textPercent: Number(text), ...(users && { users: Number(users) }) });
+  }
+  return { total: rows.length, rows };
+}
+
+const tip = 'Tip: call again with scope:"uncompressed" for the compressible-ranges listing (view:"messages" drills into individual refs)';
+const billing = /^BILLED INPUT \((upstream usage|overflow arm \(bounded\))\): ([1-9]\d{0,15}) tok(?:, measured ([1-9]\d{0,15})m ago)?(?: · est-view total ([1-9]\d{0,15}) tok · ratio (\d{1,16}\.\d×))?$/;
+const analysisHeading = "CONTEXT ANALYSIS (this process's lifetime):";
+const init = /^init: (?:[01]\d|2[0-3]):[0-5]\d — \d+ msgs \/ \d+\.\d[KM]iB inbound ≈ \d+K? tok(?: · largest: [\w-]+\/[\w-]+(?: [\w.-]+)? ≈\d+K? tok)?$/;
+const injects = /^injects: (\d{1,16}) in (\d+m|\d+(?:\.\d)?h)(?: · idle gates: mass \d+× \/ growth \d+× \/ cadence \d+× \/ other \d+×)?$/;
+const harvest = /^harvest: \d+\/\d+ nudges ≥50% of offered \(range \d+%–\d+%\)(?:, \d+ under-harvested)?$/;
+const compression = /^compression: ([1-9]\d{0,15}) commit\(s\), ~(\d+K?) tok total$/;
+
+function parseAnalysis(section: string): OverviewNotice["analysis"] {
+  const lines = section.split("\n");
+  if (lines.shift() !== analysisHeading) return;
+  if (init.test(lines[0])) lines.shift();
+  const activity = injects.exec(lines.shift() ?? "");
+  if (!activity) return;
+  if (harvest.test(lines[0])) lines.shift();
+  const commits = compression.exec(lines[0]);
+  if (commits) lines.shift();
+  if (lines.length) return;
+  return {
+    injects: Number(activity[1]), duration: activity[2],
+    ...(commits && { commits: Number(commits[1]), tokens: commits[2] }),
+  };
+}
+
+// Keep pressure, escalation, and unfamiliar reasons visible in the original message.
+const idle = /^Nudge: idle — (?:max compressible \d+ < threshold \d+(?:; growth -?\d+ < floor \d+)?|growth -?\d+ < floor \d+|max compressible \d+, growth -?\d+)(?:, ready: T[123] \d+(?: blocks \(count\))?(?:, T[123] \d+(?: blocks \(count\))?){0,2})?(?:, blocked: T[123] \(cadence\)(?:, T[123] \(cadence\)){0,2})?$/;
+const active = /^Nudge: ACTIVE — (?:T1 effective \d+ >= \d+, growth -?\d+|(?:T2 distill|T3 condense) ready: \d+ tier-[12] blocks (?:>= tier[23]Trigger \d+ \(\d+ tokens\)|\(\d+ tokens\) >= \d+(?: \(1\.5x\))?(?: and > T2 \d+)?(?: and > T1 effective \d+)?)), usage \d+%(?: \[first-sight mass\])?(?: \[T1 harvest stall\])?$/;
+const storageModes = new Map([
+  ["STORAGE — storage: sqlite (unified-only, json envelope off)", "sqlite"],
+  ["STORAGE — storage: full (unified-first reads, dual-write)", "full"],
+  ["STORAGE — storage: legacy (json only)", "legacy"],
+  ["STORAGE — storage: shadow (dual-write dry-run → index.db)", "shadow"],
+]);
+const pckNotice = `PCK SELF-STAMPING OFF BY DEFAULT (instance-level, #5079): bili no longer adds OpenAI's prompt_cache_key to requests on its own. If your upstream routes prefix cache by this key (relays such as workbuddy panel/hub, account pools), turn it back on: set "promptCache": {"routing": "auto"} in billion-context.json or use the web UI switch (or ACP_PROMPT_CACHE_ROUTING=auto) — otherwise traffic may route randomly and miss the prefix cache. Direct official-API users can ignore this.`;
+
+export function parseOverviewNotice(text: string): OverviewNotice | undefined {
+  if (!text.includes("[acp-status]") || !text.includes("CONTEXT BREAKDOWN")) return;
+  const body = text.replaceAll("\r\n", "\n").trimEnd();
+  const opening = prefix.exec(body);
+  if (!opening || !body.endsWith(suffix)) return;
+
+  // Consume whole sections in wire order. Never skip unrecognized lines.
+  const parts = body.slice(opening[0].length, -suffix.length).split(/\n[ \t]*\n/);
+  const surface = surfaceLine.exec(parts[0])?.[1];
+  if (surface) parts.shift();
+  const usage = breakdown.exec(parts.shift() ?? "");
+  if (!usage) return;
+  const top: OverviewNotice["top"] = [];
+  for (const item of usage[7]?.split(", ", 4) ?? []) {
+    const entry = /^([\w.-]+) \((100|[1-9]?\d)%\)$/.exec(item);
+    if (!entry) return;
+    top.push({ name: entry[1], percent: Number(entry[2]) });
+  }
+
+  const blocks = parseBlocks(parts);
+  if (!blocks) return;
+  const notice: OverviewNotice = {
+    raw: text, ...(surface && { surface }),
+    tool: { tokens: usage[1], percent: Number(usage[2]) },
+    text: { tokens: usage[3], percent: Number(usage[4]) },
+    summaries: { tokens: usage[5], percent: Number(usage[6]) },
+    top, blocks, pckOff: false,
+  };
+  if (parts[0] === tip) parts.shift();
+  const billed = billing.exec(parts[0]);
+  if (billed) {
+    parts.shift();
+    const [, source, input, age, estimated, ratio] = billed;
+    notice.billed = {
+      input: Number(input), bounded: source === "overflow arm (bounded)",
+      ...(age && { ageMinutes: Number(age) }), ...(estimated && { estimated: Number(estimated), ratio }),
+    };
+  }
+  if (parts[0]?.startsWith(analysisHeading)) {
+    notice.analysis = parseAnalysis(parts.shift()!);
+    if (!notice.analysis) return;
+  }
+  if (idle.test(parts[0]) || active.test(parts[0])) {
+    notice.nudge = parts.shift()!.startsWith("Nudge: idle") ? "idle" : "active";
+  }
+  if (parts[0]?.startsWith("Compressible ranges")) {
+    notice.ranges = parseRanges(parts.shift()!);
+    if (!notice.ranges) return;
+  }
+  const storage = storageModes.get(parts[0]);
+  if (storage) {
+    notice.storage = storage;
+    parts.shift();
+  }
+  if (parts[0] === pckNotice) {
+    notice.pckOff = true;
+    parts.shift();
+  }
+  if (parts.length) return;
+  return overviewNoticeSchema.safeParse(notice).data;
+}

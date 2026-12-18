@@ -12,7 +12,9 @@ import type {
 } from "@getpaseo/plugin/client";
 import { PluginTranslationProvider, PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import type { FailureNotice } from "../client/failure-notice.ts";
+import type { OverviewNotice } from "../client/overview-notice.ts";
 import { sampleFailure } from "./fixtures/failure.ts";
+import { sampleOverview } from "./fixtures/overview.ts";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const require = createRequire(import.meta.url);
@@ -142,7 +144,7 @@ const SAMPLE_ACTIVITY_BLOCKS = [
   "",
   "📊 [ACP] acp_status result:",
   "[acp-status]",
-  "ACTIVE SURFACE: pack=default | host=billion-context 0.1.219 (9c4e7d4b)",
+  "ACTIVE SURFACE: pack=default | host=billion-context 0.1.219 (a1b2c3d4)",
   "",
   "COMPRESSED — 1 blocks | 34.4K original → 1.2K summary",
   "",
@@ -202,7 +204,7 @@ function mountClient(t: TestContext) {
     assert.equal(renderers.length, 0);
   });
   assert.equal(transformers.length, 1);
-  assert.equal(renderers.length, 5);
+  assert.equal(renderers.length, 6);
   const findRenderer = (kind: string, version: number) => {
     const match = renderers.find((entry) => entry.kind === kind && entry.version === version);
     assert.ok(match, `missing renderer for ${kind}@${version}`);
@@ -213,6 +215,7 @@ function mountClient(t: TestContext) {
   findRenderer("signature-notice", 1);
   findRenderer("activity-notice", 1);
   findRenderer("failure-notice", 1);
+  findRenderer("overview-notice", 1);
   return { transformer: transformers[0], renderers, findRenderer, dispose };
 }
 
@@ -348,6 +351,9 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
     `Prefix text\n${sampleFailure}`,
     `${sampleFailure}\nExtra trailing reply`,
     sampleFailure.slice(0, 120),
+    `Prefix text\n${sampleOverview}`,
+    `${sampleOverview}\nExtra trailing reply`,
+    "[acp-status]\nCONTEXT BREAKDOWN\n  1.0K tool (100%) | 0 text (0%) | 0 summaries (0%)",
   ]) {
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "complete" }), undefined);
     assert.equal(run({ item: { type: "assistant_message", text: ordinary }, phase: "streaming" }), undefined);
@@ -362,6 +368,7 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
     SAMPLE_ACTIVITY_SEARCH_ORIGINALS,
     SAMPLE_ACTIVITY_EXPAND,
     sampleFailure,
+    sampleOverview,
   ]) {
     for (const phase of ["streaming", "complete"] as const) {
       const transformed = run({ item: { type: "assistant_message", text: sample }, phase });
@@ -930,7 +937,7 @@ test("activity blocks notice summarizes compressed blocks, expands topic/nested/
   await zh.pressButton(0);
   assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
   const expandedZh = zh.text();
-  assert.match(expandedZh, /环境.*pack=default \| host=billion-context 0\.1\.219 \(9c4e7d4b\)/);
+  assert.match(expandedZh, /环境.*pack=default \| host=billion-context 0\.1\.219 \(a1b2c3d4\)/);
   assert.match(expandedZh, /b2.*T1.*34\.4K → 1\.2K/);
   assert.match(expandedZh, /主题 sample title/);
   assert.match(expandedZh, /48 条消息 · 已保留 2 轮 · 新块 · 嵌套 b1/);
@@ -1327,7 +1334,235 @@ test("compression failure notice keeps multi-ref headers compact and handles zer
   }
 });
 
-test("all five NoticeShell renderers align icon/text columns and row height with Paseo ExpandableBadge without shifting on toggle", async (t) => {
+test("overview notice renders restrained zh-CN and en summaries, separates billed input from local estimates, explains PCK accurately, and keeps raw collapsed until toggled", async (t) => {
+  const { transformer, findRenderer } = mountClient(t);
+  const transformed = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform({
+    item: { type: "assistant_message", text: sampleOverview },
+    phase: "complete",
+  });
+  assert.ok(transformed);
+  assert.equal(transformed.items.length, 1);
+  const entry = transformed.items[0];
+  assert.equal(entry.type, "plugin");
+  assert.equal(entry.kind, "overview-notice");
+  assert.equal(entry.version, 1);
+  const parsed = findRenderer(entry.kind, entry.version).schema.parse(entry.data) as OverviewNotice;
+  assert.equal(parsed.raw, sampleOverview);
+
+  // Streaming zh-CN: collapsed single-line header, no raw/details leaked
+  const zh = await renderNotice(t, sampleOverview, "zh-CN", "streaming");
+  assert.equal(zh.buttons().length, 1);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[0].props["aria-expanded"], false);
+  assert.equal(zh.text(), "上下文概览 · 输入 21,457 token · 1 个压缩块 · 1 段可压缩");
+  assert.equal(
+    zh.buttons()[0].props.accessibilityLabel,
+    "上下文概览 · 输入 21,457 token · 1 个压缩块 · 1 段可压缩",
+  );
+  assert.doesNotMatch(zh.text(), /1303\.8K|b7|m00027–m00028|sqlite|prompt_cache_key|\[acp-status\]/);
+
+  // Expand zh-CN: usage separated from local estimate (no inline ratio 0.0×), breakdown, top tools excluding text, single block without duplicate tokens, natural process stats, concise PCK note
+  await zh.pressButton(0);
+  assert.equal(zh.buttons().length, 2);
+  assert.equal(zh.buttons()[0].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, false);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "查看原始通知");
+  const expandedZh = zh.text();
+  assert.match(expandedZh, /上游计费输入21,457 token/);
+  assert.match(expandedZh, /本地估算1,325,700 token/);
+  assert.doesNotMatch(expandedZh, /本地估算视图|比值|0\.0×/);
+  assert.match(expandedZh, /上下文构成工具1303\.8K100%文本70%摘要3860%/);
+  assert.match(expandedZh, /主要工具命令执行 100%压缩块/);
+  assert.match(expandedZh, /压缩块1 个b7T21\.2K → 38616 条消息demo planetarium catalog \(#8046\)/);
+  assert.equal(expandedZh.split("1.2K → 386").length - 1, 1);
+  assert.match(expandedZh, /可压缩范围1 段m00027–m00028728\.4K2 条消息工具 100% · 文本 0%/);
+  assert.match(expandedZh, /本次运行 · 压缩 5 次（约 263K token） · 3 分钟内提醒 0 次/);
+  assert.doesNotMatch(expandedZh, /提醒空闲|提醒激活/);
+  assert.match(expandedZh, /存储sqlite· billion-context 0\.1\.219/);
+  assert.doesNotMatch(expandedZh, /pack=example|a1b2c3d4/);
+  assert.match(expandedZh, /默认不自动添加缓存键。仅当网关依赖此键分配请求时才需开启。/);
+  assert.doesNotMatch(expandedZh, /；|禁用缓存|关闭缓存|\[acp-status\]|PCK SELF-STAMPING/);
+
+  const selectableZh = zh.tree.root
+    .findAll((node: ReactTestInstance) => String(node.type) === "Text" && node.props.selectable === true)
+    .map((node) => String(node.props.children));
+  assert.ok(selectableZh.includes("b7"));
+  assert.ok(selectableZh.includes("demo planetarium catalog (#8046)"));
+  assert.ok(selectableZh.includes("m00027–m00028"));
+  assert.ok(selectableZh.includes("sqlite"));
+
+  // Raw notice expands only on explicit toggle and preserves full raw text including ratio & surface
+  await zh.pressButton(1);
+  assert.equal(zh.buttons()[1].props.accessibilityState.expanded, true);
+  assert.equal(zh.buttons()[1].props.accessibilityLabel, "收起原始通知");
+  const rawNodes = zh.tree.root.findAll(
+    (node: ReactTestInstance) =>
+      String(node.type) === "Text"
+      && node.props.selectable === true
+      && String(node.props.children) === sampleOverview.trim(),
+  );
+  assert.equal(rawNodes.length, 1);
+  assert.match(String(rawNodes[0].props.children), /ratio 0\.0×/);
+  await zh.pressButton(1);
+  assert.doesNotMatch(zh.text(), /\[acp-status\]/);
+
+  // Complete en locale
+  const en = await renderNotice(t, sampleOverview, "en", "complete");
+  assert.equal(en.buttons().length, 1);
+  assert.equal(en.text(), "Context overview · 21,457 input tokens · 1 block · 1 compressible range");
+  assert.equal(
+    en.buttons()[0].props.accessibilityLabel,
+    "Context overview · 21,457 input tokens · 1 block · 1 compressible range",
+  );
+  await en.pressButton(0);
+  const expandedEn = en.text();
+  assert.match(expandedEn, /Upstream billed21,457 tokens/);
+  assert.match(expandedEn, /Local estimate1,325,700 tokens/);
+  assert.doesNotMatch(expandedEn, /ratio|0\.0×/);
+  assert.match(expandedEn, /Context breakdownTool1303\.8K100%Text70%Summaries3860%/);
+  assert.match(expandedEn, /Top toolsexec 100%Compressed blocks/);
+  assert.match(expandedEn, /Compressed blocks1b7T21\.2K → 38616 msgsdemo planetarium catalog \(#8046\)/);
+  assert.equal(expandedEn.split("1.2K → 386").length - 1, 1);
+  assert.match(expandedEn, /Compressible ranges1 rangem00027–m00028728\.4K2 msgstool 100% · text 0%/);
+  assert.match(expandedEn, /This run · 5 commits \(~263K tokens\) · 0 nudges in 3 min/);
+  assert.doesNotMatch(expandedEn, /nudge idle|pack=example|a1b2c3d4/);
+  assert.match(expandedEn, /Storagesqlite· billion-context 0\.1\.219/);
+  assert.match(expandedEn, /Cache keys are not added automatically\. Only enable this if your gateway routes requests by key\./);
+  assert.doesNotMatch(expandedEn, /;|cache disabled|caching disabled|\[acp-status\]/i);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Show original notice");
+  await en.pressButton(1);
+  assert.equal(en.buttons()[1].props.accessibilityLabel, "Hide original notice");
+  assert.ok(en.text().includes("PCK SELF-STAMPING OFF BY DEFAULT"));
+});
+
+test("overview notice handles compact narrow screens, bounded non-billed input, omitted optional fields, hour durations, active nudge, and long list toggles", async (t) => {
+  // Compact narrow screen on iOS light theme without theme.fontSize keeps overview + input visually and full accessibilityLabel
+  const compactZh = await renderNotice(t, sampleOverview, "zh-CN", "complete", true);
+  assert.equal(compactZh.text(), "上下文概览 · 输入 21,457 token");
+  assert.doesNotMatch(compactZh.text(), /1 个压缩块|1 段可压缩/);
+  assert.equal(
+    compactZh.buttons()[0].props.accessibilityLabel,
+    "上下文概览 · 输入 21,457 token · 1 个压缩块 · 1 段可压缩",
+  );
+
+  // Bounded overflow estimate must never be labeled as billed/计费; text-only top tools hides row; idle nudge without analysis hides process row
+  const boundedData: OverviewNotice = {
+    raw: sampleOverview,
+    tool: { tokens: "80.0K", percent: 80 },
+    text: { tokens: "15.0K", percent: 15 },
+    summaries: { tokens: "5.0K", percent: 5 },
+    top: [{ name: "text", percent: 15 }],
+    blocks: { total: 0, original: "0", summary: "0", rows: [] },
+    billed: { input: 64000, ageMinutes: 5, bounded: true },
+    nudge: "idle",
+    pckOff: false,
+  };
+  const boundedZh = await renderPluginItem(t, "overview-notice", 1, boundedData, "zh-CN", {
+    compact: true, platform: "ios", omitFontSize: true, light: true,
+  });
+  assert.equal(boundedZh.text(), "上下文概览 · 估算上限 64,000 token");
+  assert.doesNotMatch(boundedZh.text(), /计费/);
+  await boundedZh.pressButton(0);
+  const boundedZhText = boundedZh.text();
+  assert.match(boundedZhText, /溢出估算（上限）64,000 token · 5 分钟前测量/);
+  assert.doesNotMatch(boundedZhText, /计费|本地估算|主要工具|压缩块|可压缩范围|本次运行|提醒空闲|存储|缓存键/);
+
+  const boundedEn = await renderPluginItem(t, "overview-notice", 1, boundedData, "en", { light: true });
+  assert.equal(boundedEn.text(), "Context overview · Bounded est. 64,000 tokens");
+  assert.doesNotMatch(boundedEn.text(), /billed|input/i);
+  await boundedEn.pressButton(0);
+  assert.match(boundedEn.text(), /Overflow est\. \(bounded\)64,000 tokens · measured 5m ago/);
+  assert.doesNotMatch(boundedEn.text(), /Upstream billed|Local estimate|Top tools|Compressed blocks|Compressible ranges|This run|Storage|Cache keys/);
+
+  // Minimal notice hides all absent optional sections cleanly
+  const minimalData: OverviewNotice = {
+    raw: "[acp-status]\nCONTEXT BREAKDOWN\n  0 tool (0%) | 0 text (0%) | 0 summaries (0%)\n[/acp-status]",
+    tool: { tokens: "0", percent: 0 },
+    text: { tokens: "0", percent: 0 },
+    summaries: { tokens: "0", percent: 0 },
+    top: [],
+    blocks: { total: 0, original: "0", summary: "0", rows: [] },
+    pckOff: false,
+  };
+  const minimalZh = await renderPluginItem(t, "overview-notice", 1, minimalData, "zh-CN");
+  assert.equal(minimalZh.text(), "上下文概览");
+  await minimalZh.pressButton(0);
+  assert.match(minimalZh.text(), /上下文构成工具00%文本00%摘要00%/);
+  assert.doesNotMatch(minimalZh.text(), /上游计费|溢出估算|主要工具|压缩块|可压缩范围|本次运行|存储|缓存键/);
+
+  // Long block & range lists cap at 4 rows by default, multi-block header shows aggregate tokens, hour duration & active nudge render cleanly, long tool/topic stay bounded
+  const longToolName = "mcp_workspace_context_inspection_super_long_tool_name";
+  const longTopic = "synthetic_unbroken_topic_segment_for_352px_wrapping_verification_case";
+  const longData: OverviewNotice = {
+    raw: `${sampleOverview}\n`,
+    tool: { tokens: "210.0K", percent: 70 },
+    text: { tokens: "60.0K", percent: 20 },
+    summaries: { tokens: "30.0K", percent: 10 },
+    top: [{ name: longToolName, percent: 60 }, { name: "text", percent: 20 }],
+    blocks: {
+      total: 8,
+      original: "120.0K",
+      summary: "12.0K",
+      rows: [1, 2, 3, 4, 5, 6].map((n) => ({
+        id: `b${n}`,
+        tier: n === 6 ? "T2" : "T1",
+        original: `${n * 10}.0K`,
+        summary: `${n}.0K`,
+        count: n * 3,
+        topic: n === 1 ? longTopic : `synthetic block topic ${n}`,
+      })),
+    },
+    analysis: { commits: 1, injects: 1, duration: "1.5h" },
+    nudge: "active",
+    ranges: {
+      total: 6,
+      rows: [1, 2, 3, 4, 5, 6].map((n) => ({
+        range: `m0000${n}–m0001${n}`,
+        count: n + 1,
+        tokens: `${n * 5}.0K`,
+        toolPercent: 80,
+        textPercent: 20,
+        ...(n === 5 ? { users: 2 } : {}),
+      })),
+    },
+    pckOff: false,
+  };
+  const longZh = await renderPluginItem(t, "overview-notice", 1, longData, "zh-CN");
+  assert.equal(longZh.text(), "上下文概览 · 8 个压缩块 · 6 段可压缩");
+  await longZh.pressButton(0);
+  const longCollapsedLists = longZh.text();
+  assert.match(longCollapsedLists, new RegExp(`主要工具${longToolName} 60%压缩块`));
+  assert.match(longCollapsedLists, /压缩块8 个（120\.0K → 12\.0K）/);
+  assert.match(longCollapsedLists, new RegExp(longTopic));
+  assert.match(longCollapsedLists, /synthetic block topic 4/);
+  assert.doesNotMatch(longCollapsedLists, /synthetic block topic 5|m00005–m00015/);
+  assert.match(longCollapsedLists, /本次运行 · 压缩 1 次 · 1\.5 小时内提醒 1 次 · 已触发压缩提醒/);
+
+  // Buttons: [0] header, [1] show more blocks, [2] show more ranges, [3] raw toggle
+  assert.equal(longZh.buttons()[1].props.accessibilityLabel, "展开其余 2 个压缩块");
+  assert.equal(longZh.buttons()[2].props.accessibilityLabel, "展开其余 2 段范围");
+  await longZh.pressButton(1);
+  assert.equal(longZh.buttons()[1].props.accessibilityLabel, "收起压缩块列表");
+  assert.match(longZh.text(), /synthetic block topic 6/);
+  assert.match(longZh.text(), /已显示 6 \/ 8/);
+  await longZh.pressButton(2);
+  assert.equal(longZh.buttons()[2].props.accessibilityLabel, "收起范围列表");
+  assert.match(longZh.text(), /m00005–m0001525\.0K6 条消息工具 80% · 文本 20% · 含 2 条用户消息/);
+  assert.match(longZh.text(), /m00006–m00016/);
+
+  const longEn = await renderPluginItem(t, "overview-notice", 1, longData, "en");
+  await longEn.pressButton(0);
+  assert.match(longEn.text(), /Compressed blocks8 \(120\.0K → 12\.0K\)/);
+  assert.equal(longEn.buttons()[1].props.accessibilityLabel, "Show 2 more blocks");
+  assert.equal(longEn.buttons()[2].props.accessibilityLabel, "Show 2 more ranges");
+  await longEn.pressButton(1);
+  assert.match(longEn.text(), /Showing 6 \/ 8/);
+  await longEn.pressButton(2);
+  assert.match(longEn.text(), /tool 80% · text 20% · 2 user msgs/);
+  assert.match(longEn.text(), /This run · 1 commit · 1 nudge in 1\.5 hr · Nudge active/);
+});
+
+test("all six NoticeShell renderers align icon/text columns and row height with Paseo ExpandableBadge without shifting on toggle", async (t) => {
   const flatten = (style: unknown): Record<string, number | string> => {
     const resolved = typeof style === "function" ? style({ pressed: false }) : style;
     const out: Record<string, number | string> = {};
@@ -1394,6 +1629,8 @@ test("all five NoticeShell renderers align icon/text columns and row height with
     [SAMPLE_ACTIVITY_EXPAND, false],
     [sampleFailure, false],
     [sampleFailure, true],
+    [sampleOverview, false],
+    [sampleOverview, true],
   ] as const) {
     const view = await renderNotice(t, sample, "zh-CN", "complete", compact);
     const before = measure(view.tree);

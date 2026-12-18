@@ -14,6 +14,8 @@ import {
   CompressionNoticeItem,
   FAILURE_NOTICE_KIND,
   FAILURE_NOTICE_VERSION,
+  OVERVIEW_NOTICE_KIND,
+  OVERVIEW_NOTICE_VERSION,
   SIGNATURE_NOTICE_KIND,
   SIGNATURE_NOTICE_VERSION,
   SignatureNoticeItem,
@@ -22,6 +24,8 @@ import {
   StatusNoticeItem,
   transformAcpNotice,
 } from "./client/notice.tsx";
+import { OverviewNoticeItem } from "./client/overview-item.tsx";
+import { overviewNoticeSchema } from "./client/overview-notice.ts";
 import { AgentPanel, Overview } from "./client/panel.tsx";
 import { SettingsScreen } from "./client/settings.tsx";
 import { signatureNoticeSchema } from "./client/signature-notice.ts";
@@ -90,6 +94,12 @@ export default function contribute(client: PluginClientContext) {
       version: FAILURE_NOTICE_VERSION,
       schema: failureNoticeSchema,
       Component: FailureNoticeItem,
+    }),
+    client.addTimelineRenderer({
+      kind: OVERVIEW_NOTICE_KIND,
+      version: OVERVIEW_NOTICE_VERSION,
+      schema: overviewNoticeSchema,
+      Component: OverviewNoticeItem,
     }),
   ];
   return async () => {
