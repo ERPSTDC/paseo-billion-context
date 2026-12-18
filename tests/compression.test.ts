@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compressionSchema, parseCompression, type CompressionNotice } from "../client/compression.ts";
+import { compressionSchema, parseCompression, parseTrailingCompression, type CompressionNotice } from "../client/compression.ts";
 
 const time = "2000-02-29 01:02:03";
 const stamp = `] folded at ${time}`;
@@ -49,6 +49,51 @@ test("accepts standalone receipts with or without folded time and a separate Mar
   assert.deepEqual(parseCompression(`${success} ${media(3)}`)?.mediaCounts, [3]);
   const refold = "📦 [ACP] Compressed b2–b5 → 4 block(s), ~0 tokens saved.";
   assert.deepEqual(parseCompression(refold)?.ranges, ["b2–b5"]);
+});
+
+test("splits only a final stamped receipt and preserves both slices through the registered schema", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const body = [
+      "", "## 花园  ", "", "- **Iris** and `mint`  ", "- [Pond](https://example.invalid)\t", "",
+    ].join(newline);
+    const annotated = `${batch} ${overlap}; ${media(3)}; ${protection}${anchor("fictional")}${truncated}`;
+    for (const [leadingMarkdown, raw] of [
+      [body, success + stamp],
+      [body, success + stamp + newline],
+      [body + "---" + newline.repeat(2), annotated + stamp + " \t" + newline.repeat(2)],
+    ]) {
+      const text = leadingMarkdown + raw;
+      assert.equal(parseCompression(text), undefined);
+      const parsed = compressionSchema.parse(parseTrailingCompression(text));
+      assert.deepEqual(parsed, { ...parseCompression(raw), leadingMarkdown });
+      assert.equal(parsed.leadingMarkdown + parsed.raw, text);
+    }
+  }
+});
+
+test("keeps standalone forms and ambiguous Markdown out of the trailing receipt parser", () => {
+  const receipt = success + stamp;
+  for (const prefix of [
+    "", "\n", "\t\r\n---\r\n\r\n", "---\n---\n",
+    "Iris ", "Iris\r", "Iris\n ", "Iris\n    ", "Iris\n\t", "Iris\n> ", "Iris\n- ",
+    "Iris\n```text\n", "Iris\r\n   ~~~~md\r\n", "Iris\n````\n```\n", "Iris\n<pre>\n",
+    "> A quoted paragraph\n", "Iris\n> Quote\ncontinued\n", "Example:\n", "Here is an example\n",
+    "Iris\n**示例：**\r\n\r\n", "例如\n", "示例如下\n", "Iris\nSample output\n",
+    "    code\n", "Iris\n`\n", "Errors: partial\n", "Iris\n“\n",
+    "❌ [ACP] Compression FAILED\n", "[acp-status]\n", "⚠ INVALID_ARGUMENT (code 400): test\n",
+    receipt + "\n", "Iris\n" + receipt + "\n\n", "Iris\n" + success + "\nMore text\n",
+  ]) assert.equal(parseTrailingCompression(prefix + receipt + "\n"), undefined, JSON.stringify(prefix));
+});
+
+test("requires known success details and a valid final timestamp even while streaming", () => {
+  const receipt = success + stamp;
+  for (const line of [
+    success, success + " " + media(2), receipt.slice(0, -1), receipt.replace("2000", "2001"),
+    receipt.replace("01:", "24:"), receipt + "Z", receipt + " trailing", receipt + "\r\nMore text",
+    receipt + "\n```", receipt + "\n" + receipt, receipt + stamp, success + " Pending." + stamp,
+    success + " " + media(2) + "; Unknown warning." + stamp, success + " Errors: partial" + stamp,
+    success + " ❌ failed" + stamp, "❌ [ACP] Compression FAILED: cancelled." + stamp,
+  ]) assert.equal(parseTrailingCompression("Iris\n" + line + "\n"), undefined, line);
 });
 
 test("keeps the original text for unknown warnings, including mixed media reports", () => {

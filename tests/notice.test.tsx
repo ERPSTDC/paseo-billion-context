@@ -164,7 +164,7 @@ const SAMPLE_ACTIVITY_EXPAND =
   "\n\n---\n\n\n📤 [ACP] Block b2 content — 48 item(s)\n";
 
 function mountClient(t: TestContext) {
-  const ui = new Proxy({ useToast: () => ({ show() {}, error: assert.fail }) }, {
+  const ui = new Proxy({ Markdown: "SdkMarkdown", useToast: () => ({ show() {}, error: assert.fail }) }, {
     get: (target, key) => Reflect.get(target, key) ?? key,
   });
   const load = (name: string) => {
@@ -302,6 +302,16 @@ async function renderPluginItem(
     tree,
     buttons,
     text: () => collectText(tree),
+    updateData: async (next: unknown) => {
+      const item = { ...props.item, data: renderer.schema.parse(next) };
+      await act(async () => {
+        tree.update(
+          <PluginTranslationProvider runtime={runtime}>
+            <Component {...props} item={item} />
+          </PluginTranslationProvider>,
+        );
+      });
+    },
     pressButton: async (index: number) => {
       await act(async () => {
         buttons()[index].props.onPress();
@@ -376,6 +386,99 @@ test("transformer leaves ordinary assistant messages untouched and handles strea
       const item = transformed.items[0];
       const renderer = findRenderer(item.kind, item.version);
       assert.equal(renderer.schema.safeParse(item.data).success, true);
+    }
+  }
+});
+
+const syntheticReceipt =
+  "📦 [ACP] Compressed m87123–m87155 → 1 block(s), ~18764 tokens saved.] folded at 2032-06-18 14:27:53";
+
+for (const phase of ["streaming", "complete"] as const) {
+  for (const newline of ["\n", "\r\n"]) {
+    const ending = newline === "\n" ? "LF" : "CRLF";
+    test(`mixed Markdown and a final compression receipt round-trip independently (${phase}, ${ending})`, async (t) => {
+      const { transformer, findRenderer } = mountClient(t);
+      const run = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform;
+      const renderer = findRenderer("compression-notice", 1);
+      const locale = newline === "\n" ? "zh-CN" : "en";
+      const raw = syntheticReceipt + newline;
+      const parse = (prefix: string) => {
+        const text = prefix + raw;
+        const result = run({ item: { type: "assistant_message", text }, phase });
+        assert.ok(result, phase + " " + JSON.stringify(newline));
+        assert.equal(result.items.length, 1);
+        const [item] = result.items;
+        assert.equal(item.type, "plugin");
+        assert.equal(item.kind, "compression-notice");
+        assert.equal(item.version, 1);
+        const data = renderer.schema.parse(item.data) as { leadingMarkdown?: string; raw: string };
+        assert.equal(data.leadingMarkdown, prefix || undefined);
+        assert.equal(data.raw, raw);
+        assert.equal((data.leadingMarkdown ?? "") + data.raw, text);
+        return data;
+      };
+      const prefix = ["**Moon garden**  ", "Plant `iris` beside [pond](https://example.invalid/pond).", ""].join(newline);
+      const view = await renderPluginItem(t, "compression-notice", 1, parse(prefix), locale, {
+        compact: phase === "streaming", findRenderer,
+      });
+      const checkBody = (expected: string) => {
+        const markdown = view.tree.root.findAll(node => String(node.type) === "SdkMarkdown");
+        assert.deepEqual(markdown.map(node => node.props.children), expected ? [expected] : []);
+        assert.ok(view.text().startsWith(expected));
+        if (expected) assert.equal(view.text().split(expected).length, 2);
+        const card = view.buttons()[0].parent;
+        assert.ok(card);
+        assert.equal(card.findAll(node => String(node.type) === "SdkMarkdown").length, 0);
+      };
+      checkBody(prefix);
+      const summary = locale === "zh-CN" ? "已压缩 1 块 · 约省 18,764 个 token" : "Compressed 1 block · ~18,764 tokens saved";
+      assert.equal(view.text(), prefix + summary);
+      await view.pressButton(0);
+      checkBody(prefix);
+      assert.match(view.text(), /m87123–m87155/);
+      assert.match(view.text(), /2032-06-18 14:27:53/);
+      assert.doesNotMatch(view.text(), /📦/);
+      await view.pressButton(1);
+      checkBody(prefix);
+      assert.equal(view.text().split(syntheticReceipt).length, 2);
+      const originals = view.tree.root.findAll(node =>
+        String(node.type) === "Text" && node.props.selectable && node.props.children === syntheticReceipt,
+      );
+      assert.equal(originals.length, 1);
+      await view.pressButton(1);
+      checkBody(prefix);
+      assert.doesNotMatch(view.text(), /📦/);
+      await view.pressButton(0);
+      checkBody(prefix);
+      assert.equal(view.text(), prefix + summary);
+      const replacement = "A **synthetic** orchard." + newline;
+      await view.updateData(parse(replacement));
+      checkBody(replacement);
+      assert.equal(view.text(), replacement + summary);
+      await view.updateData(parse(""));
+      checkBody("");
+      assert.equal(view.text(), summary);
+    });
+  }
+}
+
+test("mixed Markdown keeps quoted, fenced, inline, partial and non-final receipts untouched", (t) => {
+  const { transformer } = mountClient(t);
+  const run = (transformer as PluginTimelineTransformerContribution<"assistant_message">).transform;
+  for (const text of [
+    "Garden\n```text\n" + syntheticReceipt + "\n```\n",
+    "Garden\n~~~\n" + syntheticReceipt + "\n",
+    "Garden " + syntheticReceipt + "\n",
+    "Garden\n`" + syntheticReceipt + "`\n",
+    "Garden\n> " + syntheticReceipt + "\n",
+    "Garden\n    " + syntheticReceipt + "\n",
+    "Example:\n" + syntheticReceipt + "\n",
+    "Garden\n" + syntheticReceipt.slice(0, -3),
+    "Garden\n" + syntheticReceipt.split("] folded at")[0] + "\n",
+    "Garden\n" + syntheticReceipt + "\nOrchard\n",
+  ]) {
+    for (const phase of ["streaming", "complete"] as const) {
+      assert.equal(run({ item: { type: "assistant_message", text }, phase }), undefined, text);
     }
   }
 });

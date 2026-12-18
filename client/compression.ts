@@ -9,6 +9,7 @@ const skippedRange = z.discriminatedUnion("reason", [
 
 export const compressionSchema = z.object({
   raw: z.string(),
+  leadingMarkdown: z.string().optional(),
   ranges: z.array(z.string()).min(1),
   blocks: z.int().positive(),
   tokens: z.int().nonnegative(),
@@ -146,4 +147,25 @@ export function parseCompression(text: string): CompressionNotice | undefined {
     ...(skippedRanges.length > 0 && { skippedRanges }),
     ...(protectedGroups.length > 0 && { protectedGroups }),
   }).data;
+}
+
+const otherNotice = /\[acp(?:-status)?\]|⚠ INVALID_ARGUMENT|❌|^[ \t]*(?:errors?|failed|failure|错误|失败)[:：]/im;
+const codeOrQuote = /```|~~~|^[ \t]*>|^[ \t]*[`"'“‘「『]{1,2}[ \t]*$|<(?:pre|code|blockquote)\b|<!--/im;
+const exampleLeadIn = /(?:[:：]|\b(?:examples?|samples?|quotes?)(?: output| receipt)?|(?:示例|例如|样例|引用|比如)(?:输出|如下)?)[\s*_`#~.。-]*$/i;
+
+// Paseo can append a receipt directly to Markdown. Only consider column zero
+// of the last nonblank line, before parseCompression trims standalone padding.
+export function parseTrailingCompression(text: string): CompressionNotice | undefined {
+  const start = text.trimEnd().lastIndexOf("\n") + 1;
+  if (!start || !text.startsWith("📦 ", start)) return;
+  const receipt = parseCompression(text.slice(start));
+  if (!receipt?.foldedAt || receipt.hasOtherWarnings) return;
+
+  const leadingMarkdown = text.slice(0, start);
+  // Require some prose outside indented code and Markdown separators.
+  if (!/^ {0,3}(?=\S).*[\p{L}\p{N}]/mu.test(leadingMarkdown)) return;
+  // Leave multiple notices, code samples and possible lazy quote continuations
+  // to Paseo. Do not guess where an example ends in streamed Markdown.
+  if (otherNotice.test(leadingMarkdown) || codeOrQuote.test(leadingMarkdown) || exampleLeadIn.test(leadingMarkdown)) return;
+  return { ...receipt, leadingMarkdown };
 }

@@ -5,9 +5,9 @@ import {
   type PluginTimelineItemProps,
   type PluginTimelineTransformerContribution,
 } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { parseActivityNotice } from "./activity-notice.ts";
-import { parseCompression, type CompressionNotice } from "./compression.ts";
+import { parseCompression, parseTrailingCompression, type CompressionNotice } from "./compression.ts";
 import { parseFailureNotice } from "./failure-notice.ts";
 import { messages } from "./messages.ts";
 import { parseOverviewNotice } from "./overview-notice.ts";
@@ -31,7 +31,7 @@ export const OVERVIEW_NOTICE_VERSION = 1;
 export const transformAcpNotice: PluginTimelineTransformerContribution<"assistant_message">["transform"] = ({
   item,
 }) => {
-  const compression = parseCompression(item.text);
+  const compression = parseCompression(item.text) ?? parseTrailingCompression(item.text);
   if (compression) {
     return {
       items: [{
@@ -353,7 +353,7 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
   const extraWarningHint = data.hasOtherWarnings ? t("noticeExtraWarnings") : "";
   const headerLabel = [fullSummary, skippedHint, mediaHint, protectedHint, extraWarningHint].filter(Boolean).join(" · ");
 
-  return (
+  const card = (
     <NoticeShell
       theme={theme}
       layout={layout}
@@ -567,6 +567,13 @@ export function CompressionNoticeItem({ item, theme, layout }: PluginTimelineIte
         );
       }}
     />
+  );
+  if (!data.leadingMarkdown) return card;
+  return (
+    <>
+      <Markdown>{data.leadingMarkdown}</Markdown>
+      {card}
+    </>
   );
 }
 
